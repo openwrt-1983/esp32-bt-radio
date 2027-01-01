@@ -51,6 +51,24 @@ static int current_station = 0;
 static bool playing = false;
 static int volume = 70;
 
+// ---------------- OLED 息屏：无操作超过设定分钟自动关屏，按键/网页操作唤醒 ----------------
+static int s_screen_off_min = 5;            // NVS ui/screen_off，1..30 分钟
+static bool s_screen_on = true;
+static TickType_t s_last_activity_tick = 0;
+
+static void ui_touch() {
+    s_last_activity_tick = xTaskGetTickCount();
+    if (!s_screen_on) {
+        s_screen_on = true;
+        if (g_oled) g_oled->SetPower(true);
+    }
+}
+
+static void ui_render(const char* line1, const char* line2, bool is_playing, int vol) {
+    ui_touch();
+    if (g_oled) g_oled->Render(line1, line2, is_playing, vol);
+}
+
 // WROOM-32U AudioCodec 实现（只有输出，无麦克风）
 class WroomAudioCodec : public AudioCodec {
 protected:
@@ -92,30 +110,33 @@ static void button_task(void* arg) {
         bool next_edge = next_pressed && !next_down;
         prev_down = prev_pressed; play_down = play_pressed; next_down = next_pressed;
 
+        // 任意按键（含按住）即视为活动，唤醒息屏并重计时
+        if (prev_r || play_r || next_r) ui_touch();
+
         if (prev_edge) {
             current_station = (current_station - 1 + NUM_STATIONS) % NUM_STATIONS;
             ESP_LOGI(TAG, "Prev: %s", STATIONS[current_station].name);
             RadioPlayer::GetInstance().Play(STATIONS[current_station].name, STATIONS[current_station].url);
             playing = true;
-            g_oled->Render(STATIONS[current_station].name, "", true, volume);
+            ui_render(STATIONS[current_station].name, "", true, volume);
         }
         if (next_edge) {
             current_station = (current_station + 1) % NUM_STATIONS;
             ESP_LOGI(TAG, "Next: %s", STATIONS[current_station].name);
             RadioPlayer::GetInstance().Play(STATIONS[current_station].name, STATIONS[current_station].url);
             playing = true;
-            g_oled->Render(STATIONS[current_station].name, "", true, volume);
+            ui_render(STATIONS[current_station].name, "", true, volume);
         }
         if (play_edge) {
             if (playing) {
                 RadioPlayer::GetInstance().Pause();
                 playing = false;
-                g_oled->Render(STATIONS[current_station].name, "", false, volume);
+                ui_render(STATIONS[current_station].name, "", false, volume);
                 ESP_LOGI(TAG, "Paused");
             } else {
                 RadioPlayer::GetInstance().Resume();
                 playing = true;
-                g_oled->Render(STATIONS[current_station].name, "", true, volume);
+                ui_render(STATIONS[current_station].name, "", true, volume);
                 ESP_LOGI(TAG, "Resumed");
             }
         }
@@ -128,7 +149,7 @@ static void on_wifi_connected() {
     current_station = 0;
     RadioPlayer::GetInstance().Play(STATIONS[0].name, STATIONS[0].url);
     playing = true;
-    g_oled->Render(STATIONS[0].name, "", true, volume);
+    ui_render(STATIONS[0].name, "", true, volume);
 }
 
 
@@ -207,6 +228,14 @@ static void led_task(void* arg) {
             s_led_on = want_on;
             led_write(s_led_on);
         }
+        // 息屏超时：无按键/网页操作超过设定分钟则关屏（GDDRAM 保持，唤醒即恢复）
+        if (s_screen_on && s_screen_off_min > 0 &&
+            (xTaskGetTickCount() - s_last_activity_tick) >=
+                pdMS_TO_TICKS((uint32_t)s_screen_off_min * 60 * 1000)) {
+            s_screen_on = false;
+            if (g_oled) g_oled->SetPower(false);
+            ESP_LOGI(TAG, "OLED screen off (%d min idle)", s_screen_off_min);
+        }
         phase_ms = (phase_ms + kStepMs) % period_ms;
         vTaskDelay(pdMS_TO_TICKS(kStepMs));
     }
@@ -233,6 +262,7 @@ static void led_init() {
     ESP_ERROR_CHECK(ledc_channel_config(&ch));
 
     s_led_brightness = ui_load_int("led_bright", 255);
+    s_last_activity_tick = xTaskGetTickCount();
     led_write(false);   // 初始灭，由 led_task 按网络/播放状态点亮
     xTaskCreate(led_task, "led_blink", 2048, nullptr, 2, nullptr);
     ESP_LOGI(TAG, "LED init: GPIO2 PWM brightness=%d (3s/1s/500ms blink)", s_led_brightness);
@@ -255,6 +285,9 @@ static void seed_radio_json_if_missing() {
 static void web_control_init() {
     s_brightness = ui_load_int("bright", 0xCF);
     s_flip = ui_load_int("flip", 0);
+    s_screen_off_min = ui_load_int("screen_off", 5);
+    if (s_screen_off_min < 1) s_screen_off_min = 1;
+    if (s_screen_off_min > 30) s_screen_off_min = 30;
     g_oled->SetContrast(s_brightness);
     g_oled->SetFlip(s_flip);
 
@@ -265,7 +298,7 @@ static void web_control_init() {
         ESP_LOGI(TAG, "Web play: %s (%s)", name.c_str(), url.c_str());
         RadioPlayer::GetInstance().Play(name, url);
         playing = true;
-        g_oled->Render(name.c_str(), "", true, volume);
+        ui_render(name.c_str(), "", true, volume);
     });
     WifiConfigurationAp::SetRadioControlCallback([](const std::string& action) {
         auto& rp = RadioPlayer::GetInstance();
@@ -273,7 +306,7 @@ static void web_control_init() {
             if (playing) {
                 rp.Pause();
                 playing = false;
-                g_oled->Render(web_display_name(), "", false, volume);
+                ui_render(web_display_name(), "", false, volume);
             }
         } else if (action == "play") {
             if (!g_web_url.empty()) {
@@ -283,13 +316,13 @@ static void web_control_init() {
                 rp.Play(STATIONS[current_station].name, STATIONS[current_station].url);
             }
             playing = true;
-            g_oled->Render(web_display_name(), "", true, volume);
+            ui_render(web_display_name(), "", true, volume);
         } else if (action == "stop") {
             rp.Stop();
             playing = false;
             g_web_name.clear();
             g_web_url.clear();
-            g_oled->Render("Stopped", "", false, volume);
+            ui_render("Stopped", "", false, volume);
         }
     });
 
@@ -301,7 +334,7 @@ static void web_control_init() {
                 if (WifiConfigurationAp::PersistRequested()) g_audio_codec->SetOutputVolume(v);
                 else g_audio_codec->SetOutputVolumeLive(v);
             }
-            g_oled->Render(web_display_name(), "", playing, volume);
+            ui_render(web_display_name(), "", playing, volume);
         },
         []() { return volume; });
 
@@ -311,6 +344,7 @@ static void web_control_init() {
             if (v < 0) v = 0;
             if (v > 255) v = 255;
             s_brightness = v;
+            ui_touch();
             if (g_oled) g_oled->SetContrast(v);
             if (WifiConfigurationAp::PersistRequested()) ui_save_int("bright", v);
         },
@@ -318,14 +352,27 @@ static void web_control_init() {
     WifiConfigurationAp::SetScreenFlipCallbacks(
         [](int v) {
             s_flip = v ? 1 : 0;
+            ui_touch();
             if (g_oled) g_oled->SetFlip(s_flip);
             if (WifiConfigurationAp::PersistRequested()) ui_save_int("flip", s_flip);
         },
         []() { return s_flip; });
 
+    // 息屏时间（1..30 分钟，拖动即时生效并重计时，NVS 保存）
+    WifiConfigurationAp::SetScreenOffMinutesCallbacks(
+        [](int v) {
+            if (v < 1) v = 1;
+            if (v > 30) v = 30;
+            s_screen_off_min = v;
+            ui_touch();
+            if (WifiConfigurationAp::PersistRequested()) ui_save_int("screen_off", s_screen_off_min);
+        },
+        []() { return s_screen_off_min; });
+
     // 板载 LED 亮度（0..255，默认最亮，拖动即时生效并保存）
     WifiConfigurationAp::SetLedBrightnessCallbacks(
         [](int v) {
+            ui_touch();
             led_apply_brightness(v);
             if (WifiConfigurationAp::PersistRequested()) ui_save_int("led_bright", s_led_brightness);
         },
@@ -413,7 +460,7 @@ extern "C" void app_main(void) {
     xTaskCreate(button_task, "button", 4096, nullptr, 3, nullptr);
 
     if (!wifi_ok) {
-        g_oled->Render("Config WiFi", "192.168.4.1", false, 0);
+        ui_render("Config WiFi", "192.168.4.1", false, 0);
     }
 
     // 主循环

@@ -1574,7 +1574,7 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 </div>
 <div class="section">
 <h4 data-lang="debug_screen_off">息屏时间</h4>
-<p class="config-note" data-lang="debug_screen_off_note">屏幕无操作后自动熄屏的时间（1–30 分钟，默认 5 分钟），拖动立即生效并自动保存；按键后会重新计时。</p>
+<p class="config-note" data-lang="debug_screen_off_note">屏幕无操作后自动熄屏的时间（1–30 分钟，默认 5 分钟），拖动立即生效并自动保存；按键或网页操作会唤醒屏幕并重新计时。</p>
 <div class="brightness-row">
 <input type="range" id="screen-off-min" min="1" max="30" step="1" value="5">
 <span id="screen-off-min-num">5 分钟</span>
@@ -1831,7 +1831,7 @@ debug_flip_label: 'Enable 180° flip',
 debug_flip_on: 'On (180°)',
 debug_flip_off: 'Off',
 debug_screen_off: 'Screen-off time',
-debug_screen_off_note: 'Minutes of inactivity before the screen turns off (1-30 min, default 5). Drag to change immediately; saved automatically. The countdown restarts on button press.',
+debug_screen_off_note: 'Minutes of inactivity before the screen turns off (1-30 min, default 5). Drag to change immediately; saved automatically. Any button press or web action wakes the screen and restarts the countdown.',
 debug_live_screen_off: 'Current screen-off time',
 debug_min_unit: 'min',
 debug_live: 'Live status',
@@ -2702,7 +2702,7 @@ debug_flip_label: '启用 180° 反转',
 debug_flip_on: '已开启（180°）',
 debug_flip_off: '未开启',
 debug_screen_off: '息屏时间',
-debug_screen_off_note: '屏幕无操作后自动熄屏的时间（1–30 分钟，默认 5 分钟），拖动立即生效并自动保存；按键后会重新计时。',
+debug_screen_off_note: '屏幕无操作后自动熄屏的时间（1–30 分钟，默认 5 分钟），拖动立即生效并自动保存；按键或网页操作会唤醒屏幕并重新计时。',
 debug_live_screen_off: '当前息屏时间',
 debug_min_unit: '分钟',
 debug_live: '实时状态',

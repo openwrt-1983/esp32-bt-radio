@@ -222,3 +222,12 @@ void OledDisplay::SetFlip(int flip) {
         SendCmd(flip_ ? 0xC0 : 0xC8);
     }
 }
+
+void OledDisplay::SetPower(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_ || power_on_ == on) return;
+    // SSD1306 display off/on（0xAE/0xAF），关屏仅关闭显示驱动，GDDRAM 内容保持。
+    // Render 始终照常更新 GDDRAM（内容不变时 Flush 自动跳过），故唤醒即显示最新画面。
+    OledTxDiag("disp_on_off", esp_lcd_panel_disp_on_off(panel_, on));
+    power_on_ = on;
+}

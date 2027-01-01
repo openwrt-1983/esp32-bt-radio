@@ -19,8 +19,10 @@ public:
     void Clear();
     void SetContrast(int value);   // 0..255（SSD1306 0x81）
     void SetFlip(int flip);        // 0=正常 1=旋转180°
+    void SetPower(bool on);        // 息屏/唤醒（SSD1306 0xAE/0xAF，GDDRAM 内容保持）
     int contrast() const { return contrast_; }
     int flip() const { return flip_ ? 1 : 0; }
+    bool power_on() const { return power_on_; }
 
 private:
     void Flush();
@@ -33,6 +35,7 @@ private:
     bool initialized_ = false;
     int contrast_ = 0xCF;
     bool flip_ = false;
+    bool power_on_ = true;
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
     esp_lcd_panel_handle_t panel_ = nullptr;
 };
