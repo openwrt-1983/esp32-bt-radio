@@ -29,6 +29,9 @@
 #include <lwip/ip_addr.h>
 #include <lwip/netif.h>
 #include <lwip/pbuf.h>
+#include <lwip/sockets.h>
+#include <netinet/in.h>
+#include <unistd.h>
 #include <nvs.h>
 #include <nvs_flash.h>
 #include <cJSON.h>
@@ -981,6 +984,59 @@ void WifiConfigurationAp::StartAccessPoint()
     ESP_LOGI(TAG, "AP max_tx_power=%d (0.25dBm units, 80=20dBm)", max_tx_power_);
 }
 
+// ---------------- Web 服务看门狗（自愈） ----------------
+// 「时间长了页面打不开」的兜底：每 60s 对 127.0.0.1:<port> 做一次真实 HTTP 探测，
+// 连续 2 次失败（TCP 连不上或收不到 HTTP 应答）即自动重建 httpd（StopPortal +
+// EnsurePortal），无需重启整机。单次失败不算（可能只是电台拉流瞬间抢 CPU）。
+static WifiConfigurationAp* s_ap_instance = nullptr;   // StartWebServer 时登记
+static uint16_t s_http_port = 80;
+static TaskHandle_t s_http_watchdog = nullptr;
+
+static bool HttpProbeOnce() {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    bool ok = false;
+    struct timeval tv = { .tv_sec = 3, .tv_usec = 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(s_http_port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
+        const char* req = "GET / HTTP/1.0\r\n\r\n";
+        if (send(fd, req, strlen(req), 0) > 0) {
+            char rsp[64] = {};
+            int n = recv(fd, rsp, sizeof(rsp) - 1, 0);
+            ok = (n > 0) && (strncmp(rsp, "HTTP", 4) == 0);
+        }
+    }
+    close(fd);
+    return ok;
+}
+
+static void HttpWatchdogTask(void*) {
+    int fails = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(60000));
+        WifiConfigurationAp* self = s_ap_instance;
+        if (!self || !self->IsPortalRunning()) { fails = 0; continue; }
+        if (HttpProbeOnce()) { fails = 0; continue; }
+        fails++;
+        ESP_LOGW(TAG, "httpd self-probe failed %d/2 (free=%u largest=%u)",
+                 fails,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if (fails >= 2) {
+            ESP_LOGE(TAG, "httpd unreachable for 2 min, rebuilding web server (no reboot)");
+            self->StopPortal();
+            vTaskDelay(pdMS_TO_TICKS(500));
+            self->EnsurePortal();
+            fails = 0;
+        }
+    }
+}
+
 void WifiConfigurationAp::StartWebServer(uint8_t max_open_sockets)
 {
     // The web server is intentionally kept alive across config-mode exit so
@@ -1013,6 +1069,18 @@ void WifiConfigurationAp::StartWebServer(uint8_t max_open_sockets)
     // 避免逼近 CONFIG_LWIP_MAX_SOCKETS=14 挤掉电台 esp_http_client 建连。
     config.recv_wait_timeout = (max_open_sockets > 4) ? 15 : 5;
     config.send_wait_timeout = (max_open_sockets > 4) ? 15 : 5;
+    // 浏览器 keep-alive 僵尸连接回收：手机休眠/离开网络后 TCP 对端消失但发不出 FIN，
+    // 连接在 ESP 侧永远 ESTABLISHED 占着 httpd 槽（LRU 只在新连接进来时才挤旧）。
+    // 开启 TCP keep-alive 让 LWIP 主动探测死连接（10s 空闲起探、5s 间隔、3 次失败即断）。
+    config.keep_alive_enable = true;
+    config.keep_alive_idle = 10;
+    config.keep_alive_interval = 5;
+    config.keep_alive_count = 3;
+    s_http_port = config.server_port;
+    s_ap_instance = this;
+    if (!s_http_watchdog) {
+        xTaskCreate(HttpWatchdogTask, "http_watchdog", 3072, nullptr, 1, &s_http_watchdog);
+    }
     // 【xg80】低堆下 httpd_start 可能分配 4096B 任务栈/会话结构失败（小智待机唤醒词常驻、
     // 内部堆仅 ~7KB、largest ~1.3KB）。原 ESP_ERROR_CHECK 会直接 abort 整机重启，
     // 正是「浏览器 IP 打不开、重启一下 C3 才好」的元凶之一。改为软失败：不 abort，
