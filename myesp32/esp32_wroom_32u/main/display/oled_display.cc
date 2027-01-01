@@ -3,6 +3,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <driver/i2c_master.h>
+#include <esp_lcd_panel_io.h>
+#include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_ssd1306.h>
 
 #define TAG "OLED"
@@ -81,7 +83,7 @@ bool OledDisplay::Init() {
     esp_lcd_panel_dev_config_t panel_cfg = {};
     panel_cfg.reset_gpio_num = GPIO_NUM_NC;
     panel_cfg.bits_per_pixel = 1;
-    esp_lcd_panel_ssd1306_config_t ssd1306_cfg = { .height = 32 };
+    esp_lcd_panel_ssd1306_config_t ssd1306_cfg = { .height = 32, .contrast = 128 };
     panel_cfg.vendor_config = &ssd1306_cfg;
     if (esp_lcd_new_panel_ssd1306(panel_io_, &panel_cfg, &panel_) != ESP_OK) {
         esp_lcd_del_panel_io(panel_io_);
