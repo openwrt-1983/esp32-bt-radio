@@ -157,10 +157,11 @@ ensure_sdkconfig CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240 y
 ensure_sdkconfig CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 240
 ensure_sdkconfig_unset CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160
 ensure_sdkconfig_unset CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_80
-# WiFi 动态缓冲 8→4（每条 1600B）：蓝牙发射 + 网页门户 + 拉流并存时省约 12KB 上限
-ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM 4
-ensure_sdkconfig CONFIG_ESP_WIFI_RX_BA_WIN 4
-ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 4
+# WiFi 动态缓冲对齐 C3 / ehradio-cn 参考工程 24/16/BA8：老构建目录沿用 4/4/4
+# 会在 m3u8 拉流时 AMPDU 接收窗撑满（BA acks unsent）、Segment stalled、DNS 丢包。
+ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM 24
+ensure_sdkconfig CONFIG_ESP_WIFI_RX_BA_WIN 8
+ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 16
 # 蓝牙协议栈省内存（老构建目录沿用旧 sdkconfig 时也要钉住）
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN 1
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN 0
