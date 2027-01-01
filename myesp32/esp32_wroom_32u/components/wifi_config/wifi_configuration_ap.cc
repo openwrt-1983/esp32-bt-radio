@@ -458,8 +458,6 @@ std::function<int()> WifiConfigurationAp::heap_trace_getter_ = nullptr;
 std::function<size_t(char*, size_t)> WifiConfigurationAp::heap_trace_report_ = nullptr;
 std::function<void(int)> WifiConfigurationAp::screen_off_min_setter_ = nullptr;
 std::function<int()> WifiConfigurationAp::screen_off_min_getter_ = nullptr;
-std::function<void(int)> WifiConfigurationAp::mode_setter_ = nullptr;
-std::function<int()> WifiConfigurationAp::mode_getter_ = nullptr;
 std::function<void(int)> WifiConfigurationAp::led_brightness_setter_ = nullptr;
 std::function<int()> WifiConfigurationAp::led_brightness_getter_ = nullptr;
 std::function<void(int)> WifiConfigurationAp::volume_setter_ = nullptr;
@@ -712,13 +710,6 @@ void WifiConfigurationAp::SetScreenOffMinutesCallbacks(std::function<void(int)> 
 {
     screen_off_min_setter_ = std::move(setter);
     screen_off_min_getter_ = std::move(getter);
-}
-
-void WifiConfigurationAp::SetModeCallbacks(std::function<void(int)> setter,
-                                           std::function<int()> getter)
-{
-    mode_setter_ = std::move(setter);
-    mode_getter_ = std::move(getter);
 }
 
 void WifiConfigurationAp::SetMicGainCallbacks(std::function<void(int)> setter,
@@ -1759,7 +1750,7 @@ setInterval(pull, 1500);
                 "\"cpu_temp\":%.1f,\"has_cpu_temp\":%s,"
                 "\"net_ssid\":\"%s\",\"net_rssi\":%d,\"net_ip\":\"%s\","
                 "\"up_speed\":%lu,\"down_speed\":%lu,"
-                "\"volume\":%d,\"radio\":%d}",
+                "\"volume\":%d}",
                 ip, mac_str, net_mode,
                 version, time_str, (unsigned long)uptime,
                 playing, battery,
@@ -1771,7 +1762,7 @@ setInterval(pull, 1500);
                 static_cast<double>(cpu_temp), has_cpu_temp ? "true" : "false",
                 ssid_esc, rssi, ip,
                 (unsigned long)up_bps, (unsigned long)down_bps,
-                volume_now, mode_getter_ && mode_getter_() ? 1 : 0);
+                volume_now);
             httpd_resp_set_type(req, "application/json");
             httpd_resp_set_hdr(req, "Cache-Control", "no-store");
             httpd_resp_set_hdr(req, "Connection", "close");
@@ -2436,60 +2427,6 @@ setInterval(pull, 1500);
         .user_ctx = nullptr,
     };
     ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &screen_off_min_set));
-
-    // GET /mode -> 当前运行模式：0=小智（默认），1=网络播放
-    const httpd_uri_t mode_get = {
-        .uri = "/mode", .method = HTTP_GET,
-        .handler = [](httpd_req_t* req) -> esp_err_t {
-            int radio = mode_getter_ ? (mode_getter_() ? 1 : 0) : 0;
-            char buf[64];
-            snprintf(buf, sizeof(buf), "{\"radio\":%d}", radio);
-            httpd_resp_set_type(req, "application/json");
-            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-            httpd_resp_set_hdr(req, "Connection", "close");
-            return httpd_resp_sendstr(req, buf);
-        },
-        .user_ctx = nullptr,
-    };
-    ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &mode_get));
-
-    // POST /mode  Body: {"radio": 0|1} -> 运行时切换模式（不写 NVS，重启回小智）
-    const httpd_uri_t mode_set = {
-        .uri = "/mode", .method = HTTP_POST,
-        .handler = [](httpd_req_t* req) -> esp_err_t {
-            if (req->content_len == 0 || req->content_len > 128) {
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid body size");
-                return ESP_FAIL;
-            }
-            char buf[160] = {};
-            int ret = httpd_req_recv(req, buf, req->content_len);
-            if (ret <= 0) {
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to receive request");
-                return ESP_FAIL;
-            }
-            buf[ret] = '\0';
-            cJSON* json = cJSON_Parse(buf);
-            cJSON* item = json ? cJSON_GetObjectItemCaseSensitive(json, "radio") : nullptr;
-            if (!json || !cJSON_IsNumber(item)) {
-                if (json) cJSON_Delete(json);
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid radio value");
-                return ESP_FAIL;
-            }
-            int radio = item->valueint ? 1 : 0;
-            cJSON_Delete(json);
-            if (mode_setter_) {
-                mode_setter_(radio);
-            }
-            char out[64];
-            snprintf(out, sizeof(out), "{\"success\":true,\"radio\":%d}", radio);
-            httpd_resp_set_type(req, "application/json");
-            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-            httpd_resp_set_hdr(req, "Connection", "close");
-            return httpd_resp_sendstr(req, out);
-        },
-        .user_ctx = nullptr,
-    };
-    ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &mode_set));
 
     // GET /config/secrets -> raw search API keys for the config-file export.
     const httpd_uri_t config_secrets = {

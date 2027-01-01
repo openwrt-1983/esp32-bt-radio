@@ -131,14 +131,6 @@ public:
                                              std::function<int()> getter);
 
     /**
-     * Register callbacks to switch runtime mode for the Web "网络播放 / 小智"
-     * radio buttons: 0 = 小智（默认，每次开机都是它）, 1 = 网络播放（停小智后台）.
-     * Not persisted to NVS and not part of the exported config file.
-     */
-    static void SetModeCallbacks(std::function<void(int)> setter,
-                                 std::function<int()> getter);
-
-    /**
      * Register callbacks to read/apply the onboard LED brightness (0..255)
      * for the Web debug tab. Registered by the board.
      */
@@ -225,8 +217,6 @@ private:
     static std::function<size_t(char*, size_t)> heap_trace_report_;
     static std::function<void(int)> screen_off_min_setter_;
     static std::function<int()> screen_off_min_getter_;
-    static std::function<void(int)> mode_setter_;
-    static std::function<int()> mode_getter_;
     static std::function<void(int)> led_brightness_setter_;
     static std::function<int()> led_brightness_getter_;
     static std::function<void(int)> volume_setter_;

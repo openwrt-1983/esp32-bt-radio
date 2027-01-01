@@ -1260,7 +1260,7 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 </table>
 <p class="center"><a href="/screenshot.jpg" data-lang="screenshot_dl">下载屏幕截图</a></p>
 <div class="section config-section">
-<h3 data-lang="config_title">配置文件（xiaozhi-esp32-radio.txt）</h3>
+<h3 data-lang="config_title">配置文件（esp32-bt-radio.txt）</h3>
 <p class="config-note" data-lang="config_note">导出：WiFi（含密码）+ 显示屏/LED 亮度 + 反转 + 熄屏保持唤醒 + 息屏时间 + 麦克风灵敏度 + 重采样 + 高级设置 + 电台/播客/收藏 + 音量。可自行编辑后导入恢复。</p>
 <div class="config-actions">
 <button type="button" id="config-export" data-lang="config_export">导出配置文件</button>
@@ -1272,14 +1272,6 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 </div>
 </div>
 <div id="radio-tab" class="tab-content">
-<div class="mode-switch">
-<h4 data-lang="mode_title">运行模式</h4>
-<p class="config-note" data-lang="mode_note">切换立即生效（仅本次运行，不写入导出的配置文件）；每次开机默认回到小智。选择「网络播放」后小智语音后台会全部停止（唤醒词、对话、服务器连接），资源让给网络播放。</p>
-<div class="mode-options" role="radiogroup">
-<label class="mode-option"><input type="radio" name="device-mode" id="mode-xiaozhi" value="0" checked onchange="setDeviceMode(0)"><span data-lang="mode_xiaozhi">小智</span></label>
-<label class="mode-option"><input type="radio" name="device-mode" id="mode-radio" value="1" onchange="setDeviceMode(1)"><span data-lang="mode_radio">网络播放</span></label>
-</div>
-</div>
 <h3 data-lang="radio_title">网络播放</h3>
 <div class="radio-cat">
 <div class="radio-cat-title" data-lang="cat_playing">正在播放</div>
@@ -1566,7 +1558,7 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 </div>
 <div class="section">
 <h4 data-lang="debug_wake_sleep">息屏后语音唤醒</h4>
-<p class="config-note" data-lang="debug_wake_sleep_note">开启后熄屏/休眠时仍继续监听唤醒词“你好小智”，唤醒后自动亮屏；会持续占用麦克风和 CPU，耗电会多一些。关闭后熄屏即停止监听，需要按键唤醒。</p>
+<p class="config-note" data-lang="debug_wake_sleep_note">开启后熄屏/休眠时仍继续监测，唤醒后自动亮屏；会持续占用麦克风和 CPU，耗电会多一些。关闭后熄屏即停止，需要按键唤醒。</p>
 <div class="brightness-row">
 <label class="flip-switch"><input type="checkbox" id="wake-on-sleep"><span data-lang="debug_wake_sleep_label">息屏之后照样可以唤醒</span></label>
 <span id="wake-on-sleep-state" class="live-val">—</span>
@@ -1875,10 +1867,6 @@ status_tab: 'Status',
 status_title: 'Device Status',
 radio_tab: 'Network Radio',
 radio_title: 'Network Radio',
-mode_title: 'Runtime mode',
-mode_note: 'Switching takes effect immediately for this session only and is not written to the exported config file; every boot starts in XiaoZhi. Choosing Network Radio stops the XiaoZhi voice background (wake word, chat, server connection) to free resources for network playback.',
-mode_xiaozhi: 'XiaoZhi',
-mode_radio: 'Network Radio',
         st_ip: 'IP address',
         st_mac: 'MAC address',
 st_version: 'Firmware version',
@@ -1892,11 +1880,11 @@ st_playing: 'Playback state',
 st_not_connected: 'Not connected',
 st_time_unsynced: 'Not synced (waiting for network time)',
 screenshot_dl: 'Download screenshot',
-config_title: 'Config file (xiaozhi-esp32-radio.txt)',
+config_title: 'Config file (esp32-bt-radio.txt)',
 config_note: 'Export: WiFi (with passwords) + display/LED brightness + flip + wake-on-sleep + screen-off time + mic sensitivity + resample + advanced settings + stations/podcasts/favorites + volume. Edit the file freely, then import to restore.',
 config_export: 'Export config',
 config_import_btn: 'Import config',
-config_done: 'Config exported (xiaozhi-esp32-radio.txt)',
+config_done: 'Config exported (esp32-bt-radio.txt)',
 config_imported: 'Imported: %d stations restored, %w WiFi networks submitted',
 np_idle: 'Not playing',
 np_state_idle: 'Idle',
@@ -2734,7 +2722,7 @@ debug_flip_label: '启用 180° 反转',
 debug_flip_on: '已开启（180°）',
 debug_flip_off: '未开启',
 debug_wake_sleep: '息屏后语音唤醒',
-debug_wake_sleep_note: '开启后熄屏/休眠时仍继续监听唤醒词“你好小智”，唤醒后自动亮屏；会持续占用麦克风和 CPU，耗电会多一些。关闭后熄屏即停止监听，需要按键唤醒。',
+debug_wake_sleep_note: '开启后熄屏/休眠时仍继续监测，唤醒后自动亮屏；会持续占用麦克风和 CPU，耗电会多一些。关闭后熄屏即停止，需要按键唤醒。',
 debug_wake_sleep_label: '息屏之后照样可以唤醒',
 debug_wake_sleep_on: '已开启（耗电略增）',
 debug_wake_sleep_off: '未开启（省电，仅按键唤醒）',
@@ -2757,10 +2745,6 @@ status_tab: '状态',
 status_title: '设备状态',
 radio_tab: '网络播放',
 radio_title: '网络播放',
-mode_title: '运行模式',
-mode_note: '切换立即生效（仅本次运行，不写入导出的配置文件）；每次开机默认回到小智。选择「网络播放」后小智语音后台会全部停止（唤醒词、对话、服务器连接），资源让给网络播放。',
-mode_xiaozhi: '小智',
-mode_radio: '网络播放',
         st_ip: 'IP 地址',
         st_mac: 'MAC 地址',
 st_version: '固件版本',
@@ -2774,11 +2758,11 @@ st_playing: '播放状态',
 st_not_connected: '未连接',
 st_time_unsynced: '未同步（未联网校时）',
 screenshot_dl: '下载屏幕截图',
-config_title: '配置文件（xiaozhi-esp32-radio.txt）',
+config_title: '配置文件（esp32-bt-radio.txt）',
 config_note: '导出：WiFi（含密码）+ 显示屏/LED 亮度 + 反转 + 熄屏保持唤醒 + 息屏时间 + 麦克风灵敏度 + 重采样 + 高级设置 + 电台/播客/收藏 + 音量。可自行编辑后导入恢复。',
 config_export: '导出配置文件',
 config_import_btn: '导入配置文件',
-config_done: '配置已导出（xiaozhi-esp32-radio.txt）',
+config_done: '配置已导出（esp32-bt-radio.txt）',
 config_imported: '已导入：恢复 %d 个电台，%w 个 WiFi 已提交',
 np_idle: '未在播放',
 np_state_idle: '空闲',
@@ -4111,7 +4095,7 @@ advancedLines.push(group.id + '.' + field.id + '=' + value);
 }
 if (!advancedLines.length) throw new Error('高级设置为空');
 const lines = [
-'# xiaozhi-esp32-radio 配置文件',
+'# esp32-bt-radio 配置文件',
 '# 导出时间：' + new Date().toLocaleString(),
 '# 格式：[段名] + 每行 字段=值；可直接编辑本文件，保存后在页面点「导入配置文件」恢复',
 '# WiFi 每行：SSID=密码（第 1 条为默认优先连接；开放网络密码留空）',
@@ -4156,7 +4140,7 @@ preview.hidden = false;
 const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
 const a = document.createElement('a');
 a.href = URL.createObjectURL(blob);
-a.download = 'xiaozhi-esp32-radio.txt';
+a.download = 'esp32-bt-radio.txt';
 a.click();
 URL.revokeObjectURL(a.href);
 feedback.textContent = translations[document.getElementById('language').value].config_done;
@@ -4520,33 +4504,6 @@ let editingIndex = -1;   // station being edited (-1 = not editing)
 /**
 * Load station list (built-in: 中国之声; user-customizable via config file)
 */
-let deviceModeBusy = false;
-function applyDeviceModeValue(radio) {
-const xz = document.getElementById('mode-xiaozhi');
-const rd = document.getElementById('mode-radio');
-if (xz) xz.checked = !radio;
-if (rd) rd.checked = !!radio;
-}
-function loadDeviceMode() {
-fetch('/mode', { cache: 'no-store' })
-.then(r => r.json())
-.then(d => { if (!deviceModeBusy) applyDeviceModeValue(d && d.radio ? 1 : 0); })
-.catch(() => {});
-}
-function setDeviceMode(radio) {
-if (deviceModeBusy) return;
-deviceModeBusy = true;
-applyDeviceModeValue(radio ? 1 : 0);
-fetch('/mode', {
-method: 'POST',
-headers: { 'Content-Type': 'application/json' },
-body: JSON.stringify({ radio: radio ? 1 : 0 })
-})
-.then(r => r.json())
-.then(d => { if (d && d.success) applyDeviceModeValue(d.radio ? 1 : 0); })
-.catch(() => {})
-.finally(() => { deviceModeBusy = false; });
-}
 /**
 * 【xg23】统一保存 4 类列表到 /lfs/radio.json（后端 /library/save）。
 * part = 'stations' | 'podcasts' | 'favs' | 'podcast_favs' | 'all'；
@@ -5674,8 +5631,6 @@ if (el) el.textContent = text;
         setText('st-rssi', statusSignalText(data));
 setText('st-battery', data.battery ? data.battery : translate('st_battery_none'));
 setText('st-playing', deviceStateText(data.playing));
-// 语音切换运行模式后，跟随已有 2 秒状态轮询自动选中 Web 单选，不额外增加 HTTP 请求。
-if (typeof data.radio === 'number' && !deviceModeBusy) applyDeviceModeValue(data.radio ? 1 : 0);
 const footer = {
 'ft-heap': '已用 ' + (data.heap_used ?? '—') + ' KiB / 空闲 ' + (data.heap_free ?? '—') + ' KiB',
 'ft-psram': '已用 ' + (data.psram_used ?? '—') + ' KiB / 空闲 ' + (data.psram_free ?? '—') + ' KiB',
@@ -5722,7 +5677,6 @@ switchTab(validTabs.includes(initialTab) ? initialTab : 'status', true);
 const bootFetch = (fn, ms) => setTimeout(fn, ms);
 bootFetch(loadSavedList, 0);
 bootFetch(loadStatus, 120);
-bootFetch(loadDeviceMode, 240);
 bootFetch(() => {
 fetch('/volume', { cache: 'no-store' })
 .then(r => r.json())
