@@ -166,6 +166,11 @@ bool s_audio_started = false;
 uint8_t s_peer_bda[6] = {};
 bool s_disc_running = false;      // GAP inquiry 是否在跑（GAP 回调更新）
 bool s_connecting = false;        // A2DP 连接已下发、未收到结果
+bool s_autoconn_active = false;   // 当前 s_connecting 是自动回连发起的（可被用户手动连接抢占）
+int64_t s_autoconn_start_us = 0;  // 自动回连发起时间（看门狗超时用）
+uint8_t s_autofail_bda[6] = {};   // 最近自动回连失败的设备
+int64_t s_autofail_us = 0;        // 失败时间（失败后 90s 内不重试同一台）
+int64_t s_scan_pause_us = 0;      // 扫描开始后 45s 内不自动回连（paging 抢基带导致搜不到设备）
 uint8_t s_pending_bda[6] = {};    // 等发现停止后再连的目标
 bool s_pending_connect = false;
 
@@ -943,6 +948,8 @@ void HandleConnState(uint8_t state, const uint8_t* bda) {
     if (state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
         s_connected = true;
         s_connecting = false;
+        s_autoconn_active = false;
+        s_autofail_us = 0;      // 连上了，清掉失败抑制
         s_pending_connect = false;
         memcpy(s_peer_bda, bda, 6);
         s_media_state = 0;
@@ -959,14 +966,27 @@ void HandleConnState(uint8_t state, const uint8_t* bda) {
         }
         ESP_LOGI(TAG, "A2DP connected");
     } else if (state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
+        const bool was_auto = s_autoconn_active;
         s_connected = false;
         s_connecting = false;
+        s_autoconn_active = false;
         s_audio_started = false;
         s_media_state = 0;
+        // 自动回连失败（对端不在范围 page 超时）：90s 内不再试同一台，
+        // 避免持续 paging 占住基带导致手动扫描搜不到设备
+        if (was_auto && bda) {
+            memcpy(s_autofail_bda, bda, 6);
+            s_autofail_us = esp_timer_get_time();
+        }
         if (s_cur_role == ROLE_SINK) SinkRingClear();
         SetPeerInfo(false, nullptr);
         if (s_role_state == RS_READY && s_cur_role == ROLE_SINK) {
             esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+        }
+        // 自动回连被用户手动连接抢占而断开：补发排队的用户连接请求
+        if (s_pending_connect) {
+            s_pending_connect = false;
+            PostEvent(EV_CONNECT, 0, 0, s_pending_bda);
         }
         ESP_LOGI(TAG, "A2DP disconnected");
     }
@@ -1015,6 +1035,17 @@ void HandleMediaAck(uint8_t cmd, uint8_t status) {
 }
 
 void HandleHeartbeat() {
+    const int64_t now_us = esp_timer_get_time();
+    // 看门狗：自动回连发出后 20s 还没收到 A2DP 状态回调（对端不在范围内 page 超时），
+    // 强制复位连接标志，否则会一直挡住后续扫描/连接
+    if (s_connecting && s_autoconn_active &&
+        now_us - s_autoconn_start_us > 20000000LL) {
+        ESP_LOGW(TAG, "Auto-reconnect watchdog: no callback in 20s, reset");
+        s_connecting = false;
+        s_autoconn_active = false;
+        memcpy(s_autofail_bda, s_peer_bda, 6);
+        s_autofail_us = now_us;
+    }
     if (s_role_state == RS_READY && s_cur_role == ROLE_SOURCE && s_connected &&
         s_media_state == 0) {
         s_media_state = 1;
@@ -1022,7 +1053,8 @@ void HandleHeartbeat() {
     }
     // 自动回连：发射模式、未连接、没在扫描/连接时，轮询记忆的设备发起连接
     if (s_role_state == RS_READY && s_cur_role == ROLE_SOURCE && !s_connected &&
-        !s_connecting && !s_pending_connect && !s_disc_running) {
+        !s_connecting && !s_pending_connect && !s_disc_running &&
+        now_us >= s_scan_pause_us) {
         const int64_t now = esp_timer_get_time();
         if (now - s_last_autoconn_us >= kAutoconnIntervalUs) {
             s_last_autoconn_us = now;
@@ -1038,9 +1070,18 @@ void HandleHeartbeat() {
                         now - s_manual_disc_us < kManualSuppressUs) {
                         continue;
                     }
+                    // 刚自动回连失败的设备 90s 内不重试（对端不在范围时持续 paging
+                    // 会占住基带，让手动扫描搜不到设备）
+                    if (s_autofail_us &&
+                        memcmp(cands[idx], s_autofail_bda, 6) == 0 &&
+                        now - s_autofail_us < 90000000LL) {
+                        continue;
+                    }
                     memcpy(s_peer_bda, cands[idx], 6);
                     if (esp_a2d_source_connect(s_peer_bda) == ESP_OK) {
                         s_connecting = true;
+                        s_autoconn_active = true;
+                        s_autoconn_start_us = now;
                         s_autoconn_idx = (idx + 1) % n;
                         ESP_LOGI(TAG, "Auto-reconnect attempt sent");
                         break;
@@ -1221,6 +1262,8 @@ void HandleScanStart() {
         std::lock_guard<std::mutex> lock(s_info_mutex);
         if (s_info.scanning) return;
     }
+    // 扫描开始后 45s 内不自动回连：paging 与 inquiry 抢基带会让扫描几乎搜不到设备
+    s_scan_pause_us = esp_timer_get_time() + 45000000LL;
     ClearDevices();
     esp_err_t err = esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, 12, 0);
     if (err == ESP_OK) s_disc_running = true;
@@ -1229,7 +1272,17 @@ void HandleScanStart() {
 
 void HandleConnect(const uint8_t* bda) {
     if (s_role_state != RS_READY || s_cur_role != ROLE_SOURCE) return;
-    if (s_connected || s_connecting) return;
+    if (s_connected) return;
+    if (s_connecting) {
+        if (!s_autoconn_active) return;   // 用户自己发起的连接在进行中，不重复下发
+        // 自动回连占着连接通道：取消它，把用户的手动连接排队，
+        // 等 A2DP DISCONNECTED 回调后自动补发（之前这里是直接丢弃，用户要点好几次）
+        memcpy(s_pending_bda, bda, 6);
+        s_pending_connect = true;
+        esp_a2d_source_disconnect(s_peer_bda);
+        ESP_LOGI(TAG, "Manual connect queued, auto-reconnect preempted");
+        return;
+    }
     // inquiry 没真正停下来就 esp_a2d_source_connect 会内部失败（cancel 是异步的），
     // 之前点一下没反应、要多点几次就是这个原因。先记下目标，等 DISC stopped 事件再连。
     if (s_disc_running) {
