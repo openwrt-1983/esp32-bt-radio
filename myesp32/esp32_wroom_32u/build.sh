@@ -130,6 +130,11 @@ fi
 
 # 编译（失败时把日志末尾打出来，方便定位）
 ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 16
+# CPU 主频 240MHz（老构建目录沿用 160 时也要钉住；choice 项 240 要置 y、160 要 unset）
+ensure_sdkconfig CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240 y
+ensure_sdkconfig CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 240
+ensure_sdkconfig_unset CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160
+ensure_sdkconfig_unset CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_80
 # WiFi 动态缓冲 8→4（每条 1600B）：蓝牙发射 + 网页门户 + 拉流并存时省约 12KB 上限
 ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM 4
 ensure_sdkconfig CONFIG_ESP_WIFI_RX_BA_WIN 4
