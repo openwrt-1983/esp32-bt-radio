@@ -70,9 +70,10 @@ struct LowMemResampler {
         seq.shrink_to_fit();
     }
 
-    std::vector<int16_t> Process(const std::vector<int16_t>& pcm) {
+    void ProcessInto(const std::vector<int16_t>& pcm, std::vector<int16_t>& out) {
+        out.clear();
         const size_t n = pcm.size();
-        if (n == 0 || src_rate == 0 || dest_rate == 0) return {};
+        if (n == 0 || src_rate == 0 || dest_rate == 0) return;
         const uint64_t in_base = in_total - 3;  // seq[0] 对应的全局输入索引
         seq.resize(3 + n);
         seq[0] = hist[0];
@@ -94,9 +95,12 @@ struct LowMemResampler {
         // 每帧一次 64 位除法算 k_end（与旧实现完全相同的窗口上界），逐样本仅做
         // 整数余数递推，零 64 位除法、零软浮点。
         const uint64_t k_end = (static_cast<uint64_t>(in_total - 3) * dest_rate) / src_rate;
-        std::vector<int16_t> out;
-        if (k_end <= out_total) return out;
-        out.reserve(static_cast<size_t>(k_end - out_total));
+        if (k_end <= out_total) return;
+        // 两个交替缓冲都至少按 2304 元素预留，避免 swap 后容量一小一大每帧重分配
+        const size_t need = static_cast<size_t>(k_end - out_total);
+        if (out.capacity() < need || out.capacity() < 2304) {
+            out.reserve(need > 2304 ? need : 2304);
+        }
         while (out_total < k_end) {
             const int32_t a = at(static_cast<int64_t>(cur_i));
             const int32_t b = at(static_cast<int64_t>(cur_i) + 1);
@@ -125,7 +129,6 @@ struct LowMemResampler {
             rem = next_rem;
             ++out_total;
         }
-        return out;
     }
 };
 
@@ -421,7 +424,17 @@ ProbeResult ProbeFormat(const std::string& url) {
     ProbeResult res;
     res.hint = FormatFromUrl(url);
     ProbeCapture cap;
-    std::vector<uint8_t> buf(4096);  // 局部堆缓冲：快速切台时新旧任务不共用静态区
+    // 4KB 探测缓冲用 heap_caps 分配并判空：堆碎片时 std::vector 构造会抛 bad_alloc
+    // 直接 abort 重启（日志里 addr2line 指向本函数 424 行）。拿不到就按探测失败返回，
+    // 上层按 open_fail 退避重试，绝不炸机。
+    std::unique_ptr<uint8_t, void (*)(void*)> buf(
+        static_cast<uint8_t*>(heap_caps_malloc(4096, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        [](void* p) { heap_caps_free(p); });
+    if (!buf) {
+        res.via = "oom";
+        return res;
+    }
+    constexpr int kProbeCap = 4096;
 
     esp_http_client_config_t config = {};
     config.url = url.c_str();
@@ -442,21 +455,25 @@ ProbeResult ProbeFormat(const std::string& url) {
             if (content_len >= 0 && (res.status == 200 || res.status == 206)) {
                 int total = 0;
                 int timeouts = 0;
-                while (total < (int)buf.size()) {
-                    int n = esp_http_client_read(client, (char*)buf.data() + total,
-                                                 (int)(buf.size() - total));
+                while (total < kProbeCap) {
+                    int n = esp_http_client_read(client, (char*)buf.get() + total,
+                                                 kProbeCap - total);
                     if (n == -ESP_ERR_HTTP_EAGAIN) {
                         if (total > 0 || ++timeouts >= 2) break;
                         continue;
                     }
                     if (n <= 0) break;
                     total += n;
-                    if (ClassifyBytes(buf.data(), total) != Format::Unknown) break;  // 已可判定，不必等满 4KB
+                    if (ClassifyBytes(buf.get(), total) != Format::Unknown) break;  // 已可判定，不必等满 4KB
                 }
                 res.bytes = total;
                 if (total > 0) {
-                    res.data.assign(buf.data(), buf.data() + total);
-                    Format f = ClassifyBytes(buf.data(), total);
+                    // 首段 body 只在连续块够用时预填，避免 assign 再触发 bad_alloc
+                    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >=
+                        static_cast<size_t>(total) + 512) {
+                        res.data.assign(buf.get(), buf.get() + total);
+                    }
+                    Format f = ClassifyBytes(buf.get(), total);
                     if (f != Format::Unknown) {
                         res.fmt = f;
                         res.via = "sniff";
@@ -581,6 +598,7 @@ void RadioPlayer::Run(unsigned generation, const std::string& name, std::string 
 
     // 共享输出回调：暂停等待 + 立体声下混 + 官方/低内存重采样 + 输出
     LowMemResampler resampler;
+    std::vector<int16_t> rs_scratch;   // 重采样输出复用缓冲：不再每帧 new/free（碎片化主因）
     esp_ae_rate_cvt_handle_t official_resampler = nullptr;
     uint32_t official_src = 0, official_dst = 0;
     bool official_unavailable = false;  // 官方库放不下时置位，只试一次、不每帧重试
@@ -808,11 +826,12 @@ void RadioPlayer::Run(unsigned generation, const std::string& name, std::string 
         }
         if (info.sample_rate > 0) s_last_sample_rate.store(info.sample_rate);
         if (info.channel == 2) {
-            std::vector<int16_t> mono(pcm.size() / 2);
-            for (size_t i = 0; i < mono.size(); ++i) {
-                mono[i] = (int16_t)(((int32_t)pcm[i * 2] + pcm[i * 2 + 1]) / 2);
+            // 原地下混（旧实现每帧 new 一个 mono vector，20 帧/秒的分配/释放把堆切碎）
+            const size_t mono_n = pcm.size() / 2;
+            for (size_t i = 0; i < mono_n; ++i) {
+                pcm[i] = (int16_t)(((int32_t)pcm[i * 2] + pcm[i * 2 + 1]) / 2);
             }
-            pcm = std::move(mono);
+            pcm.resize(mono_n);
         }
         const uint32_t dst_rate = (uint32_t)codec->output_sample_rate();
         if (info.sample_rate != dst_rate) {
@@ -903,7 +922,8 @@ void RadioPlayer::Run(unsigned generation, const std::string& name, std::string 
                              (unsigned long)info.sample_rate, (unsigned long)dst_rate,
                              use_hermite ? "Hermite" : "linear");
                 }
-                pcm = resampler.Process(pcm);
+                resampler.ProcessInto(pcm, rs_scratch);
+                pcm.swap(rs_scratch);   // rs_scratch 留下旧 pcm 缓冲供下帧复用，两缓冲交替零分配
             }
         }
         if (!pcm.empty()) {
