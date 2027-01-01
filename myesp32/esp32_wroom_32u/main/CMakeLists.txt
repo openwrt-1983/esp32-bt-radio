@@ -24,6 +24,7 @@ idf_component_register(SRCS ${SOURCES}
                         esp_driver_gpio
                         esp_driver_i2s
                         esp_driver_i2c
+                        esp_lcd
                         mbedtls
                         esp_littlefs
                         esp_http_client

@@ -2,6 +2,8 @@
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <driver/i2c_master.h>
+#include <esp_lcd_panel_ssd1306.h>
 
 #define TAG "OLED"
 
@@ -44,100 +46,84 @@ static const uint8_t FONT5x7[][5] = {
     {0x00,0x41,0x36,0x08,0x00}, {0x08,0x04,0x08,0x10,0x08},
 };
 
-OledDisplay::OledDisplay() {}
-
 bool OledDisplay::Init() {
-    i2c_master_bus_config_t bus_cfg = {
-        .i2c_port = I2C_NUM_0,
-        .sda_io_num = I2C_SDA,
-        .scl_io_num = I2C_SCL,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .intr_priority = 0,
-        .trans_queue_depth = 0,
-        .flags = { .enable_internal_pullup = true, .allow_pd = false },
-    };
+    // I2C 总线：与上游 xiaozhi 工程这块板 InitializeI2c() 完全一致
+    i2c_master_bus_config_t bus_cfg = {};
+    bus_cfg.i2c_port = I2C_NUM_0;
+    bus_cfg.sda_io_num = I2C_SDA;
+    bus_cfg.scl_io_num = I2C_SCL;
+    bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+    bus_cfg.glitch_ignore_cnt = 7;
+    bus_cfg.intr_priority = 0;
+    bus_cfg.trans_queue_depth = 0;
+    bus_cfg.flags.enable_internal_pullup = 1;
     i2c_master_bus_handle_t bus_handle;
-    esp_err_t ret = i2c_new_master_bus(&bus_cfg, &bus_handle);
-    if (ret != ESP_OK) return false;
+    if (i2c_new_master_bus(&bus_cfg, &bus_handle) != ESP_OK) return false;
 
-    i2c_device_config_t dev_cfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = I2C_ADDR,
-        .scl_speed_hz = 100000,
-        // 必须为 0（用驱动默认 2000us）。写 2 表示 2us 超时，SCL 上任何一点
-        // stretch/上升沿都会触发 TIME_OUT 中断；ESP32 上该中断在 FSM 卡住时会
-        // 不停重触发，把 CPU0 淹在 ISR 里 → Interrupt wdt timeout。
-        .scl_wait_us = 0,
-        .flags = { .disable_ack_check = false },
-    };
-    ret = i2c_master_bus_add_device(bus_handle, &dev_cfg, &i2c_dev_);
-    if (ret != ESP_OK) {
+    // panel IO：与上游 InitializeSsd1306Display() 完全一致（400kHz、dc_bit_offset=6）
+    esp_lcd_panel_io_i2c_config_t io_cfg = {};
+    io_cfg.dev_addr = I2C_ADDR;
+    io_cfg.scl_speed_hz = 400 * 1000;
+    io_cfg.control_phase_bytes = 1;
+    io_cfg.dc_bit_offset = 6;
+    io_cfg.lcd_cmd_bits = 8;
+    io_cfg.lcd_param_bits = 8;
+    io_cfg.on_color_trans_done = nullptr;
+    io_cfg.user_ctx = nullptr;
+    io_cfg.flags.dc_low_on_data = 0;
+    io_cfg.flags.disable_control_phase = 0;
+    if (esp_lcd_new_panel_io_i2c(bus_handle, &io_cfg, &panel_io_) != ESP_OK) {
         i2c_del_master_bus(bus_handle);
         return false;
     }
 
-    const uint8_t init_cmds[] = {
-        // 先关显示再配，配置完清 RAM 再开，避免上电随机 RAM 直接显示成雪花
-        0xAE, 0xD5, 0x80, 0xA8, 0x1F, 0xD3, 0x00, 0x40,
-        // 0x20,0x02 = 页寻址模式：Flush() 用的是 0xB0+page/0x00/0x10 页命令，
-        // 若设成 0x20,0x00（水平寻址）这些命令无效，列地址指针不会归零，
-        // 每页 128 字节写到错位的行上并循环错位 → 屏幕花屏/闪烁如雪花。
-        0x8D, 0x14, 0x20, 0x02, 0xA1, 0xC8, 0xDA, 0x02,
-        0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6,
-        // 关滚动
-        0x2E,
-    };
-    WriteRaw(init_cmds, sizeof(init_cmds));
+    // 官方 SSD1306 面板驱动：init 序列、寻址、draw_bitmap 分页下发全部由它负责
+    esp_lcd_panel_dev_config_t panel_cfg = {};
+    panel_cfg.reset_gpio_num = GPIO_NUM_NC;
+    panel_cfg.bits_per_pixel = 1;
+    esp_lcd_panel_ssd1306_config_t ssd1306_cfg = { .height = 32 };
+    panel_cfg.vendor_config = &ssd1306_cfg;
+    if (esp_lcd_new_panel_ssd1306(panel_io_, &panel_cfg, &panel_) != ESP_OK) {
+        esp_lcd_del_panel_io(panel_io_);
+        i2c_del_master_bus(bus_handle);
+        panel_io_ = nullptr;
+        return false;
+    }
+    if (esp_lcd_panel_reset(panel_) != ESP_OK ||
+        esp_lcd_panel_init(panel_) != ESP_OK) {
+        ESP_LOGE(TAG, "SSD1306 panel init failed");
+        esp_lcd_del_panel(panel_);
+        esp_lcd_del_panel_io(panel_io_);
+        i2c_del_master_bus(bus_handle);
+        panel_ = nullptr;
+        panel_io_ = nullptr;
+        return false;
+    }
 
     memset(buffer_, 0, sizeof(buffer_));
-    Flush();                       // GDDRAM 全部写 0，清掉上电随机内容
-    WriteCmd(0xAF);                // 清屏后再开显示
+    Flush();                                  // 清掉上电随机 GDDRAM 再开显示
+    esp_lcd_panel_disp_on_off(panel_, true);
     initialized_ = true;
-    WriteCmd(0x81);
-    WriteCmd((uint8_t)contrast_);
-    WriteCmd(flip_ ? 0xA0 : 0xA1);
-    WriteCmd(flip_ ? 0xC0 : 0xC8);
-    ESP_LOGI(TAG, "SSD1306 128x32 init OK");
+    SendCmd(0x81, (const uint8_t[]){ (uint8_t)contrast_ }, 1);  // 对比度
+    if (flip_) {
+        if (esp_lcd_panel_mirror(panel_, true, true) != ESP_OK) {
+            SendCmd(0xA0);
+            SendCmd(0xC0);
+        }
+    }
+    ESP_LOGI(TAG, "SSD1306 128x32 init OK (esp_lcd)");
     return true;
 }
 
-// 所有 I2C 写都走这里：失败重试 + 超时放宽到 500ms。
-// 蓝牙/WiFi 抢占时 I2C 中断响应会变慢，单次 100ms 超时偶发失败会让某一页写一半 →
-// 屏幕出现错位雪花。
-bool OledDisplay::WriteRaw(const uint8_t* data, size_t len) {
-    if (!i2c_dev_) return false;
-    for (int attempt = 0; attempt < 3; attempt++) {
-        esp_err_t err = i2c_master_transmit(i2c_dev_, data, len, 500);
-        if (err == ESP_OK) return true;
-        if (attempt < 2) vTaskDelay(pdMS_TO_TICKS(2));
-    }
-    return false;
-}
-
-bool OledDisplay::WriteCmd(uint8_t cmd) {
-    uint8_t buf[2] = {0x00, cmd};
-    return WriteRaw(buf, 2);
-}
-
-bool OledDisplay::WriteData(const uint8_t* data, size_t len) {
-    if (len > 256) return false;
-    uint8_t buf[len + 1];
-    buf[0] = 0x40;
-    memcpy(buf + 1, data, len);
-    return WriteRaw(buf, len + 1);
+void OledDisplay::SendCmd(uint8_t cmd, const uint8_t* param, size_t param_len) {
+    if (!panel_io_) return;
+    esp_lcd_panel_io_tx_param(panel_io_, cmd, param, param_len);
 }
 
 void OledDisplay::Flush() {
-    for (int page = 0; page < 4; page++) {
-        // 整页重写：数据发送中途失败时列指针可能已偏，必须连页/列设置一起重发
-        bool ok = false;
-        for (int attempt = 0; attempt < 2 && !ok; attempt++) {
-            ok = WriteCmd(0xB0 + page) && WriteCmd(0x00) && WriteCmd(0x10) &&
-                 WriteData(buffer_ + page * 128, 128);
-        }
-        if (!ok) ESP_LOGW(TAG, "page %d flush failed", page);
-    }
+    if (!panel_) return;
+    // 官方驱动按 y 窗口自动换算页区间并逐页下发（带页/列地址命令）
+    esp_lcd_panel_draw_bitmap(panel_, 0, 0, 128, 32, buffer_);
 }
 
 void OledDisplay::DrawChar(int x, int y, char ch, bool invert) {
@@ -166,7 +152,8 @@ void OledDisplay::Render(const char* line1, const char* line2, bool playing, int
     memset(buffer_, 0, sizeof(buffer_));
     DrawString(0, 0, line1, true);
     char status[32];
-    snprintf(status, sizeof(status), "%s VOL:%d", playing ? ">" : "||", volume);
+    snprintf(status, sizeof(status), "%s VOL:%d%s%s", playing ? ">" : "||", volume,
+             line2 && line2[0] ? " " : "", line2 && line2[0] ? line2 : "");
     DrawString(0, 8, status, true);
     Flush();
 }
@@ -183,15 +170,16 @@ void OledDisplay::SetContrast(int value) {
     std::lock_guard<std::mutex> lock(mutex_);
     contrast_ = value;
     if (!initialized_) return;
-    WriteCmd(0x81);
-    WriteCmd((uint8_t)value);
+    SendCmd(0x81, (const uint8_t[]){ (uint8_t)contrast_ }, 1);
 }
 
 void OledDisplay::SetFlip(int flip) {
     flip_ = flip != 0;
     std::lock_guard<std::mutex> lock(mutex_);
     if (!initialized_) return;
-    // 0xA0/0xA1 = 列地址映射，0xC0/0xC8 = COM 扫描方向；同时翻两者即旋转 180°
-    WriteCmd(flip_ ? 0xA0 : 0xA1);
-    WriteCmd(flip_ ? 0xC0 : 0xC8);
+    // mirror_x = 0xA0/0xA1（列映射），mirror_y = 0xC0/0xC8（COM 扫描方向），同时翻即 180°
+    if (esp_lcd_panel_mirror(panel_, flip_, flip_) != ESP_OK) {
+        SendCmd(flip_ ? 0xA0 : 0xA1);
+        SendCmd(flip_ ? 0xC0 : 0xC8);
+    }
 }
