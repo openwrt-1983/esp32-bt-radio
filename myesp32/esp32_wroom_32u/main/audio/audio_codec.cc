@@ -29,11 +29,12 @@ void AudioCodec::Start() {
     // 必须幂等。
     if (tx_handle_) {
         // 上一首结束 EnableOutput(false) 会 disable 通道，Start 再进来必须重新
-        // enable，否则 i2s_channel_write(portMAX_DELAY) 永久阻塞（无声+解码卡死）
-        if (i2s_channel_enable(tx_handle_) != ESP_OK) {
-            // 已在 RUNNING 态（如 main 启动时 Start 过）：正常，忽略
+        // enable，否则 i2s_channel_write(portMAX_DELAY) 永久阻塞（无声+解码卡死）。
+        // 仅在未使能时调用，避免通道已 RUNNING 时重复 enable 打 IDF error 日志。
+        if (!output_enabled_) {
+            i2s_channel_enable(tx_handle_);
+            output_enabled_ = true;
         }
-        output_enabled_ = true;
         return;
     }
 

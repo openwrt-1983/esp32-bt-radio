@@ -32,7 +32,8 @@ extern bool RadioPlayer_IsStopped(unsigned gen);
 
 namespace {
 constexpr size_t kMaxPlaylist = 16384;
-constexpr size_t kPcmBufSamples = 4096;  // 8KB：对齐参考工程，留 2 倍余量防 AAC 帧输出截断卡顿
+constexpr size_t kPcmBufSamples = 4096;      // 8KB：堆充裕时对齐参考工程，留 2 倍余量防 AAC 帧输出截断卡顿
+constexpr size_t kPcmBufMinSamples = 2048;   // 4KB：堆紧张（蓝牙发射常驻+网页并发）时降级保出声，Helix AAC 单帧最大输出正好 2048
 
 // 【xg31】Helix AAC-LC 低内存解码器缓存（仅 C3 无 PSRAM 路径使用）：
 // 替代 esp_audio_codec 的 voaac（51.2KB 连续内存）后，Helix 状态仅 ~20.7KB，
@@ -46,7 +47,7 @@ void OpenAacDecoderOnce(esp_audio_dec_handle_t* out) {
     if (helix_aac_dec_open(out) != ESP_AUDIO_ERR_OK) *out = nullptr;
 }
 
-// 【xg122】PES 累积缓冲定长静态化（16KB BSS）：
+// 【xg122】PES 累积缓冲定长静态化（12KB BSS）：
 // 蓝牙 A2DP 发射常驻吃掉 ~47KB 内部堆，无 PSRAM 的 TLSF 堆被切碎后，
 // std::vector<uint8_t> pes.insert 触发翻倍扩容(2*capacity 连续块)超过
 // largest_free_block -> std::bad_alloc -> __wrap___cxa_allocate_exception abort
@@ -54,7 +55,7 @@ void OpenAacDecoderOnce(esp_audio_dec_handle_t* out) {
 // 溢出时丢弃最旧字节降级续播，宁可掉一点音频也不炸机。
 // DecodeTsStream 仅在单一电台任务中调用，不重入。
 struct PesBuf {
-    static constexpr size_t kCap = 16384;  // 16KB：> compact 阈值 12KB，append 不再丢字节
+    static constexpr size_t kCap = 12288;  // 12KB：> compact 阈值 8KB，append 不再丢字节；比 16KB 省 4KB 常驻 DRAM
     uint8_t buf[kCap];
     size_t len = 0;
     size_t size() const { return len; }
@@ -79,18 +80,26 @@ struct PesBuf {
     }
 };
 
-// PCM 输出缓冲跨分片复用：首次分配 8KB 后容量常驻，不再每片 new/free 切碎堆。
-// 仅单电台任务使用，与 PesBuf 同属解码数据面静态化。
+// PCM 输出缓冲跨分片复用：首次分配后容量常驻，不再每片 new/free 切碎堆。
+// 按堆水位自适应：充裕用 4096 samples(8KB，留 2 倍余量防 AAC 帧截断卡顿)；
+// 蓝牙发射常驻+网页并发把 largest 压低时降级到 2048 samples(4KB，够单帧输出)保出声，
+// 不再因死要 8KB 连续块而整片 skip 导致彻底无声。
 std::vector<int16_t> g_pcm_buf;
+size_t g_pcm_samples = 0;  // 0=未分配；分配后锁死尺寸，绝不扩容（杜绝碎片下 bad_alloc）
 bool EnsurePcmBuf() {
-    if (g_pcm_buf.capacity() >= kPcmBufSamples) return true;
-    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
-        kPcmBufSamples * sizeof(int16_t) + 512) {
+    if (g_pcm_samples) return true;  // 已分配，跨分片复用，尺寸不再变化
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t want = (largest >= kPcmBufSamples * sizeof(int16_t) + 512)
+                      ? kPcmBufSamples : kPcmBufMinSamples;
+    if (largest < want * sizeof(int16_t) + 512) {
         ESP_LOGW(TAG, "Heap too low for PCM buffer (%u B), skip this segment",
-                 (unsigned)(kPcmBufSamples * sizeof(int16_t)));
+                 (unsigned)(want * sizeof(int16_t)));
         return false;
     }
-    g_pcm_buf.assign(kPcmBufSamples, 0);
+    g_pcm_buf.assign(want, 0);
+    g_pcm_samples = want;
+    ESP_LOGI(TAG, "PCM buffer: %u samples (%u B), largest=%u",
+             (unsigned)want, (unsigned)(want * sizeof(int16_t)), (unsigned)largest);
     return true;
 }
 }  // namespace
@@ -503,12 +512,12 @@ void DecodeTsStream(const uint8_t* prefix, int prefix_len, ReadFn read,
     // 唯一例外是极端碎片下拿不到，判空即退出本片、外层重拉清单，绝不 abort。
     uint8_t ts_packet[188];  // 188B 栈上即可，无需 static BSS
     int ts_ptr = 0;
-    static PesBuf pes;  // 【xg122】定长 16KB BSS，永不扩容/不触发 bad_alloc，跨分片复用
+    static PesBuf pes;  // 【xg122】定长 12KB BSS，永不扩容/不触发 bad_alloc，跨分片复用
     pes.clear();
-    // 【xg122】PCM 缓冲跨分片复用：拿不到 8KB 连续块即放弃本片，绝不触发 bad_alloc
+    // 【xg122】PCM 缓冲跨分片复用：按堆水位 8KB/4KB 自适应，绝不触发 bad_alloc
     if (!EnsurePcmBuf()) return;
     std::vector<int16_t>& pcm = g_pcm_buf;
-    pcm.resize(kPcmBufSamples);
+    pcm.resize(g_pcm_samples);
     // 【关键】pes_pos 必须声明在 lambda 外：它是跨 TS 包的消费进度，
     // 放 lambda 内会每次调用清零，导致重复解码同一批帧（音频重复/杂音）
     size_t pes_pos = 0;
@@ -538,7 +547,7 @@ void DecodeTsStream(const uint8_t* prefix, int prefix_len, ReadFn read,
             raw.len = frame_len;
             esp_audio_dec_out_frame_t frame = {};
             frame.buffer = (uint8_t*)pcm.data();
-            frame.len = kPcmBufSamples * sizeof(int16_t);  // 常量满容量，resize 只收缩
+            frame.len = g_pcm_samples * sizeof(int16_t);  // 自适应满容量，resize 只收缩
             esp_audio_dec_info_t info = {};
             esp_audio_err_t ret = helix_aac_dec_process(decoder, &raw, &frame);
             if (ret == ESP_AUDIO_ERR_OK) helix_aac_dec_get_info(decoder, &info);
@@ -552,14 +561,14 @@ void DecodeTsStream(const uint8_t* prefix, int prefix_len, ReadFn read,
                 }
                 pcm.resize(decoded);
                 output(pcm, info);
-                pcm.resize(kPcmBufSamples);  // 恢复尺寸复用（容量不变，无分配）
+                pcm.resize(g_pcm_samples);  // 恢复尺寸复用（容量不变，无分配）
             }
             pes_pos += frame_len;
         }
-        // compact：已消费前缀攒够 6KB，或未消费数据超 12KB 时一次清掉
+        // compact：已消费前缀攒够 4KB，或未消费数据超 8KB 时一次清掉
         //（摊销 memmove；erase_head 后 pes_pos 归零，保持消费进度与缓冲起点对齐）
         size_t pending = pes.size() - pes_pos;
-        if (pes_pos >= 6144 || (pes_pos > 0 && pending > 12288)) {
+        if (pes_pos >= 4096 || (pes_pos > 0 && pending > 8192)) {
             pes.erase_head(pes_pos);
             pes_pos = 0;
         }
@@ -620,7 +629,7 @@ void DecodeTsStream(const uint8_t* prefix, int prefix_len, ReadFn read,
                 es_start += 9 + p[es_start + 8];
             }
             if (es_start >= 188) return;
-            // 【xg122】PesBuf 定长 16KB，append 满时自动丢最旧字节降级续播：
+            // 【xg122】PesBuf 定长 12KB，append 满时自动丢最旧字节降级续播：
             // 无 vector 翻倍扩容、不依赖 largest_free_block、绝不 bad_alloc abort
             size_t pkt_len = 188 - es_start;
             if (pes.size() + pkt_len > PesBuf::kCap && pes_pos > 0) {
@@ -649,12 +658,11 @@ void DecodeTsStream(const uint8_t* prefix, int prefix_len, ReadFn read,
     };
 
     feed(prefix, prefix_len);
-    // 【xg63】4KB 读缓冲与 sconfig.buffer_size=4096 对齐，减少 lwIP recv 调用开销。
-    // 【xg81】从 static BSS 改为播放期按需堆分配：待机（小智模式）时这 4KB 归还堆池，
-    // 抬升 largest 治浏览器 IP 打不开；进电台后 WakeNet/Opus 已释放，堆充足，退出即 free。
-    static uint8_t chunk[4096];  // 【xg122】定长 BSS，避免每片 malloc/free 切碎堆；4KB 对齐参考工程
+    // 2KB 读缓冲与 sconfig.buffer_size=2048 对齐，且比 4KB 省 2KB 常驻 DRAM
+    //（蓝牙发射常驻+网页并发时 heap 见底，常驻 BSS 每少 1KB 都是净腾出的堆）
+    static uint8_t chunk[2048];  // 【xg122】定长 BSS，避免每片 malloc/free 切碎堆
     while (!is_stopped()) {
-        int n = read(chunk, 4096);
+        int n = read(chunk, 2048);
         if (n <= 0) break;
         feed(chunk, n);
     }
@@ -774,7 +782,7 @@ void M3u8Player::Run(const std::string& url,
                         raw_in.len = (uint32_t)len;
                         if (!EnsurePcmBuf()) break;  // 【xg122】复用静态 PCM，杜绝 bad_alloc
                         std::vector<int16_t>& pcm = g_pcm_buf;
-                        pcm.resize(kPcmBufSamples);
+                        pcm.resize(g_pcm_samples);
                         esp_audio_dec_out_frame_t frame = {};
                         frame.buffer = (uint8_t*)pcm.data();
                         frame.len = pcm.size() * sizeof(int16_t);
@@ -927,7 +935,7 @@ void M3u8Player::Run(const std::string& url,
         sconfig.url = segment.c_str();
         sconfig.crt_bundle_attach = esp_crt_bundle_attach;  // 【xg74】HTTPS 根证书包
         sconfig.timeout_ms = 3000;  // 【xg46】同 FetchPlaylist，1000→3000ms 抗弱网抖动
-        sconfig.buffer_size = 4096;  // 【xg62】2→4KB：单次 recv 多收、减少 read 次数与 TCP 停顿概率；仅分片下载期临时占用，播电台 heap 42~65KB 充裕
+        sconfig.buffer_size = 2048;  // 蓝牙发射常驻+网页并发时 heap 见底（实测 largest 576），4KB 缓冲直接导致 HTTP_CLIENT Allocation failed；退回 2KB 与 FetchPlaylist 对齐省堆
         sconfig.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
         esp_http_client_handle_t sclient = esp_http_client_init(&sconfig);
         if (sclient) {
@@ -1015,19 +1023,19 @@ void M3u8Player::Run(const std::string& url,
         } else {
             // 裸 AAC/ADTS 分片
             std::vector<uint8_t> raw(prefix, prefix + prefix_len);
-            // 【xg81】同 TS 路径：4KB 读缓冲改播放期按需堆分配，退出作用域即归还
+            // 同 TS 路径：2KB 读缓冲按需堆分配，退出作用域即归还（蓝牙并发时省堆）
             std::unique_ptr<uint8_t, void (*)(void*)> rchunk(
-                static_cast<uint8_t*>(heap_caps_malloc(4096, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+                static_cast<uint8_t*>(heap_caps_malloc(2048, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
                 [](void* p) { heap_caps_free(p); });
             if (!rchunk) {
-                ESP_LOGW(TAG, "No heap for 4KB ADTS chunk, close & resync");
+                ESP_LOGW(TAG, "No heap for 2KB ADTS chunk, close & resync");
                 esp_http_client_close(sclient);
                 esp_http_client_cleanup(sclient);
                 vTaskDelay(pdMS_TO_TICKS(300));
                 continue;
             }
             while (true) {
-                int rn = esp_http_client_read(sclient, (char*)rchunk.get(), 4096);
+                int rn = esp_http_client_read(sclient, (char*)rchunk.get(), 2048);
                 if (rn == -ESP_ERR_HTTP_EAGAIN) {
                     if (stalled()) break;
                     continue;
@@ -1036,14 +1044,6 @@ void M3u8Player::Run(const std::string& url,
                 last_progress_us = esp_timer_get_time();
                 raw.insert(raw.end(), rchunk.get(), rchunk.get() + rn);
             }
-            if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
-                kPcmBufSamples * sizeof(int16_t) + 512) {
-                ESP_LOGW(TAG, "Heap too low for PCM buffer, skip this ADTS segment");
-                esp_http_client_close(sclient);
-                esp_http_client_cleanup(sclient);
-                vTaskDelay(pdMS_TO_TICKS(300));
-                continue;
-            }
             if (!EnsurePcmBuf()) {
                 esp_http_client_close(sclient);
                 esp_http_client_cleanup(sclient);
@@ -1051,7 +1051,7 @@ void M3u8Player::Run(const std::string& url,
                 continue;
             }
             std::vector<int16_t>& pcm = g_pcm_buf;
-            pcm.resize(kPcmBufSamples);
+            pcm.resize(g_pcm_samples);
             esp_audio_dec_in_raw_t raw_in = {};
             raw_in.buffer = raw.data();
             raw_in.len = raw.size();
