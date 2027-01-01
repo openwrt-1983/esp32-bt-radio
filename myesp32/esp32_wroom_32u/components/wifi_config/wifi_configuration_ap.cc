@@ -569,6 +569,10 @@ void GetTrafficSpeed(uint32_t* up_bps, uint32_t* down_bps) {
 // CPU 实时占用率（%）：基于 FreeRTOS 运行时间统计，取相邻两次调用间 idle 增量。
 // 首次调用只记基准返回 0。/status 与 LogDiagnostics 共用同一套静态基准。
 int GetCpuUsedPercent() {
+#if !CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    // 未开启 FreeRTOS 运行时间统计（省内存的默认配置）：无法算 CPU 占用，返回 0
+    return 0;
+#else
     uint32_t total_now = (uint32_t)portGET_RUN_TIME_COUNTER_VALUE();
     uint32_t idle_now = (uint32_t)ulTaskGetIdleRunTimeCounter();
     static portMUX_TYPE cpu_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -594,6 +598,7 @@ int GetCpuUsedPercent() {
     int used = last_used;
     portEXIT_CRITICAL(&cpu_lock);
     return used;
+#endif
 }
 
 // CPU 内置温度传感器：allow_init=true 时懒初始化 install/enable，全程只做一次；

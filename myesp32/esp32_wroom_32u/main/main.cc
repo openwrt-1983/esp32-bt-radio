@@ -146,11 +146,11 @@ static void ui_save_int(const char* key, int v) {
 
 static int ui_load_int(const char* key, int def) {
     nvs_handle_t nvs;
-    int v = def;
+    int32_t v = def;
     if (nvs_open("ui", NVS_READONLY, &nvs) != ESP_OK) return def;
     if (nvs_get_i32(nvs, key, &v) != ESP_OK) v = def;
     nvs_close(nvs);
-    return v;
+    return static_cast<int>(v);
 }
 
 // 首次启动：把内置 4 个电台写进网页电台库（/lfs/radio.json），之后以网页增删改为主
