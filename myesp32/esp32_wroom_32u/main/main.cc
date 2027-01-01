@@ -135,10 +135,13 @@ static void button_task(void* arg) {
                 ui_render(STATIONS[current_station].name, "", false, volume);
                 ESP_LOGI(TAG, "Paused");
             } else {
-                RadioPlayer::GetInstance().Resume();
+                // 待机态（关掉开机自动播放后）从未起播，须 Play 而非 Resume
+                auto& rp = RadioPlayer::GetInstance();
+                if (rp.IsPaused()) rp.Resume();
+                else rp.Play(STATIONS[current_station].name, STATIONS[current_station].url);
                 playing = true;
                 ui_render(STATIONS[current_station].name, "", true, volume);
-                ESP_LOGI(TAG, "Resumed");
+                ESP_LOGI(TAG, "Play/Resume");
             }
         }
         vTaskDelay(pdMS_TO_TICKS(25));
@@ -146,11 +149,11 @@ static void button_task(void* arg) {
 }
 
 static void on_wifi_connected() {
-    ESP_LOGI(TAG, "WiFi online, playing: %s", STATIONS[0].name);
+    // 不自动播放：联网后待机（指示灯 1s/1s），由用户按播放键或网页手动点播
+    ESP_LOGI(TAG, "WiFi online (idle, no auto play)");
     current_station = 0;
-    RadioPlayer::GetInstance().Play(STATIONS[0].name, STATIONS[0].url);
-    playing = true;
-    ui_render(STATIONS[0].name, "", true, volume);
+    playing = false;
+    ui_render("Ready", "", false, volume);
 }
 
 
