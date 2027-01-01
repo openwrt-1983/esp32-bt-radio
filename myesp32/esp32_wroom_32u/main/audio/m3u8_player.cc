@@ -32,8 +32,10 @@ extern bool RadioPlayer_IsStopped(unsigned gen);
 
 namespace {
 constexpr size_t kMaxPlaylist = 16384;
-constexpr size_t kPcmBufSamples = 4096;      // 8KB：堆充裕时对齐参考工程，留 2 倍余量防 AAC 帧输出截断卡顿
-constexpr size_t kPcmBufMinSamples = 2048;   // 4KB：堆紧张（蓝牙发射常驻+网页并发）时降级保出声，Helix AAC 单帧最大输出正好 2048
+// Helix AAC 解码器硬要求输出缓冲 >= kMaxFramePcmBytes = AAC_MAX_NSAMPS(2048)*2ch*2B = 8192B，
+// 低于 8KB 直接返回 ESP_AUDIO_ERR_BUFF_NOT_ENOUGH 一帧都解不出，故 PCM 固定 8KB 不可降级；
+// 只在 Run 开头（拉流前、堆最充裕时）一次性分配并锁死复用，避免与 HTTP client 抢连续块。
+constexpr size_t kPcmBufSamples = 4096;      // 8KB：Helix AAC 单帧输出硬下限
 
 // 【xg31】Helix AAC-LC 低内存解码器缓存（仅 C3 无 PSRAM 路径使用）：
 // 替代 esp_audio_codec 的 voaac（51.2KB 连续内存）后，Helix 状态仅 ~20.7KB，
@@ -80,17 +82,15 @@ struct PesBuf {
     }
 };
 
-// PCM 输出缓冲跨分片复用：首次分配后容量常驻，不再每片 new/free 切碎堆。
-// 按堆水位自适应：充裕用 4096 samples(8KB，留 2 倍余量防 AAC 帧截断卡顿)；
-// 蓝牙发射常驻+网页并发把 largest 压低时降级到 2048 samples(4KB，够单帧输出)保出声，
-// 不再因死要 8KB 连续块而整片 skip 导致彻底无声。
+// PCM 输出缓冲跨分片复用：8KB 固定（Helix AAC 单帧输出硬下限），分配一次后锁死复用，
+// 不再每片 new/free 切碎堆。必须在 Run 开头拉流前趁堆充裕一次性分配，
+// 之后 HTTP client 再怎么吃堆，g_pcm_samples 已锁死、直接复用，不再 skip 整片。
 std::vector<int16_t> g_pcm_buf;
 size_t g_pcm_samples = 0;  // 0=未分配；分配后锁死尺寸，绝不扩容（杜绝碎片下 bad_alloc）
 bool EnsurePcmBuf() {
     if (g_pcm_samples) return true;  // 已分配，跨分片复用，尺寸不再变化
     size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t want = (largest >= kPcmBufSamples * sizeof(int16_t) + 512)
-                      ? kPcmBufSamples : kPcmBufMinSamples;
+    size_t want = kPcmBufSamples;
     if (largest < want * sizeof(int16_t) + 512) {
         ESP_LOGW(TAG, "Heap too low for PCM buffer (%u B), skip this segment",
                  (unsigned)(want * sizeof(int16_t)));
@@ -712,6 +712,10 @@ void M3u8Player::Run(const std::string& url,
             return;
         }
     }
+
+    // 【关键】趁拉流前堆最充裕（decoder 已就绪、HTTP client 尚未分配）一次性锁死 8KB PCM；
+    // 否则等 DecodeTsStream 里才分配，HTTP client/lwIP 已把 largest 压到 <8KB，整片 skip 无声。
+    EnsurePcmBuf();
 
     // 【xg19】短分片（TARGETDURATION ≤ 4s，典型 2s/片）走预取环形槽路径：
     // 后台任务按 MEDIA-SEQUENCE 顺序提前下载，播放端从内存解码，消除每片

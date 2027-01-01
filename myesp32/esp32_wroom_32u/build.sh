@@ -284,7 +284,7 @@ ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 8
 # 蓝牙协议栈省内存（老构建目录沿用旧 sdkconfig 时也要钉住）
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN 1
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN 0
-ensure_sdkconfig CONFIG_BT_ALARM_MAX_NUM 12
+ensure_sdkconfig CONFIG_BT_ALARM_MAX_NUM 50
 ensure_sdkconfig CONFIG_BT_BTU_TASK_STACK_SIZE 3584
 ensure_sdkconfig CONFIG_BT_BTC_TASK_STACK_SIZE 2560
 ensure_sdkconfig CONFIG_BT_ACL_CONNECTIONS 1

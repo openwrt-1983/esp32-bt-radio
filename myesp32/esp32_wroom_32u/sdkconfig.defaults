@@ -56,7 +56,9 @@ CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y
 # 蓝牙协议栈内存压缩：只连 1 台设备、无 HFP/SCO，alarm 池/任务栈按够用给
 CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN=1
 CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN=0
-CONFIG_BT_ALARM_MAX_NUM=12
+# A2DP 连上时 HCI/AVRCP/A2DP 多个 timer 并发，12 槽实测 alarm_cbs exhausted 刷屏；
+# alarm 池是静态小结构、不占动态堆，保持 IDF 默认 50，别再压
+CONFIG_BT_ALARM_MAX_NUM=50
 CONFIG_BT_BTU_TASK_STACK_SIZE=3584
 CONFIG_BT_BTC_TASK_STACK_SIZE=2560
 # Bluedroid 侧表项按单设备/少配对压到最小（默认 ACL 4 连接、15 条绑定记录，每条带名字/密钥）
