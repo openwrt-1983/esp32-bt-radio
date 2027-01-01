@@ -62,10 +62,12 @@ bool OledDisplay::Init() {
     i2c_master_bus_handle_t bus_handle;
     if (i2c_new_master_bus(&bus_cfg, &bus_handle) != ESP_OK) return false;
 
-    // panel IO：与上游 InitializeSsd1306Display() 完全一致（400kHz、dc_bit_offset=6）
+    // panel IO：与上游 InitializeSsd1306Display() 一致（dc_bit_offset=6）。
+    // 速率 400k→200k：内部弱上拉(~45kΩ)+杜邦线电容下，400kHz 边沿变缓易误码，
+    // 误码字节写进显存即随机雪花（两版驱动都雪花时的共同因素）。200k 仍够流畅。
     esp_lcd_panel_io_i2c_config_t io_cfg = {};
     io_cfg.dev_addr = I2C_ADDR;
-    io_cfg.scl_speed_hz = 400 * 1000;
+    io_cfg.scl_speed_hz = 200 * 1000;
     io_cfg.control_phase_bytes = 1;
     io_cfg.dc_bit_offset = 6;
     io_cfg.lcd_cmd_bits = 8;
