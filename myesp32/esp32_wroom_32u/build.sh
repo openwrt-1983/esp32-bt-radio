@@ -169,8 +169,11 @@ if [[ -z "$ESPTOOL" ]]; then
     error "找不到 esptool.py，无法生成全量包"
     exit 1
 fi
+# 注意：必须与固件实际镜像头一致（ESPTOOLPY_FLASHMODE="dio"），否则合并包会把
+# bootloader 的头改成 QIO；本板 flash 在 QIO 下读段头会拿到乱码（ROM 打印
+# load:0x611188e0,len:1192824381 之类），板子直接 RTCWDT 复位循环。
 python3 "$ESPTOOL" --chip esp32 merge_bin -o "$OUT_DIR/$MERGED_NAME" \
-    --flash_mode qio --flash_freq 40m --flash_size 4MB \
+    --flash_mode dio --flash_freq 40m --flash_size 4MB \
     0x1000 "$BOOTLOADER_SRC" \
     0x8000 "$PARTITION_SRC" \
     0x10000 "$FW_SRC" \
