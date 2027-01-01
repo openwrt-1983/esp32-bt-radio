@@ -9,7 +9,7 @@ set -euo pipefail
 # ============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$SCRIPT_DIR"
+SRC_ROOT="$SCRIPT_DIR/../.."
 OUT_DIR="$SCRIPT_DIR/out"
 
 # 向上搜索便携编译环境（env/esp-idf）
@@ -29,7 +29,6 @@ PY312_DIR="$ENV_DIR/python/bin"
 export IDF_PATH
 export PATH="$PY312_DIR:$PATH"
 
-# 便携 CMake 优先
 BUNDLED_CMAKE="$ROOT_DIR/build-tools/build-env/cmake/bin"
 if [[ -x "$BUNDLED_CMAKE/cmake" ]]; then
     export PATH="$BUNDLED_CMAKE:$PATH"
@@ -45,20 +44,48 @@ if ! command -v idf.py &>/dev/null; then
 fi
 
 DIST_DIRS=("/mnt/sdb1/esp32/666" "/mnt/sdc1/xz/esp32-bt-radio")
-FW_NAME="esp32-bt-radio-idf-app-0x10000.bin"
-MERGED_NAME="esp32-bt-radio-idf-full-0x0.bin"
+DEVICE_NAME="esp32-bt-radio"
+FW_NAME="${DEVICE_NAME}-app-0x10000.bin"
+BOOTLOADER_NAME="${DEVICE_NAME}-bootloader-0x1000.bin"
+PARTITION_NAME="${DEVICE_NAME}-partition-table-0x8000.bin"
+LITTLEFS_NAME="${DEVICE_NAME}-littlefs-0x3C0000.bin"
+MERGED_NAME="${DEVICE_NAME}-full-0x0.bin"
 
 info()  { echo -e "\033[0;32m[INFO]\033[0m $*"; }
 warn()  { echo -e "\033[1;33m[WARN]\033[0m $*"; }
 error() { echo -e "\033[0;31m[ERROR]\033[0m $*"; }
 
-cd "$PROJECT_DIR"
-
 # 清理模式
 if [[ "${1:-}" == "clean" ]]; then
-    info "清理 build 目录..."
-    rm -rf build
+    info "清理 .build 目录..."
+    rm -rf "$SRC_ROOT/.build"
     shift
+fi
+
+# 把板型目录内容复制到源码根下的 .build/project/ 编译（板型目录不碰）
+BUILD_PROJECT="$SRC_ROOT/.build/project"
+mkdir -p "$SRC_ROOT/.build"
+info "同步板型目录 → .build/project/ ..."
+rsync -a --delete \
+    --exclude='.build' --exclude='out' --exclude='build' \
+    --exclude='managed_components' --exclude='sdkconfig' --exclude='dependencies.lock' \
+    "$SCRIPT_DIR/" "$BUILD_PROJECT/"
+
+cd "$BUILD_PROJECT"
+
+# managed_components 默认生成路径固定在源码根 $SRC_ROOT/managed_components：
+# 用软链接把 .build/project/managed_components 指过去，idf.py / 组件管理器
+# 直接读写源码根，不再在 .build/project 下留实体目录，也无需编译前后搬来搬去。
+MC_REAL="$SRC_ROOT/managed_components"
+MC_LINK="$BUILD_PROJECT/managed_components"
+mkdir -p "$MC_REAL"
+if [[ ! -L "$MC_LINK" ]]; then
+    if [[ -d "$MC_LINK" ]]; then
+        cp -rn "$MC_LINK/." "$MC_REAL/" 2>/dev/null || true
+        rm -rf "$MC_LINK"
+    fi
+    ln -s "$MC_REAL" "$MC_LINK"
+    info "managed_components 软链接 → $MC_REAL"
 fi
 
 # 配置 target
@@ -69,12 +96,18 @@ idf.py set-target esp32 2>&1 | tail -3
 info "编译中..."
 idf.py build 2>&1 | tail -20
 
-BUILD_DIR="$PROJECT_DIR/build"
+BUILD_DIR="$BUILD_PROJECT/build"
 FW_SRC="$BUILD_DIR/esp32-bt-radio-idf.bin"
 [[ -f "$FW_SRC" ]] || FW_SRC="$BUILD_DIR/esp32-bt-radio.bin"
-
+# 兜底：在 build 目录里找应用固件（排除 bootloader / partition-table）
 if [[ ! -f "$FW_SRC" ]]; then
-    error "固件未生成"
+    FW_SRC="$(find "$BUILD_DIR" -maxdepth 2 -name '*.bin' \
+        ! -name 'bootloader*.bin' ! -name 'partition-table*.bin' \
+        -printf '%s %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)"
+fi
+
+if [[ -z "$FW_SRC" || ! -f "$FW_SRC" ]]; then
+    error "应用固件未生成（$BUILD_DIR 下未找到 app bin）"
     exit 1
 fi
 
@@ -83,23 +116,50 @@ info "输出产物 → $OUT_DIR/ ..."
 mkdir -p "$OUT_DIR"
 cp "$FW_SRC" "$OUT_DIR/$FW_NAME"
 
+# 自动定位 bootloader / partition-table（IDF 6.x cmakev2 产物路径可能变化）
 BOOTLOADER_SRC="$BUILD_DIR/bootloader/bootloader.bin"
+[[ -f "$BOOTLOADER_SRC" ]] || BOOTLOADER_SRC="$(find "$BUILD_DIR" -name 'bootloader.bin' -print -quit 2>/dev/null)"
 PARTITION_SRC="$BUILD_DIR/partition_table/partition-table.bin"
+[[ -f "$PARTITION_SRC" ]] || PARTITION_SRC="$(find "$BUILD_DIR" -name 'partition-table.bin' -print -quit 2>/dev/null)"
+
+# 生成 littlefs 镜像（data 目录只有 .gitkeep 时也生成一个空镜像，保证第 4 个固件存在）
+DATA_DIR="$BUILD_PROJECT/data"
 LFS_SRC="$BUILD_DIR/littlefs/littlefs.bin"
-[[ -f "$BOOTLOADER_SRC" ]] && cp "$BOOTLOADER_SRC" "$OUT_DIR/esp32-bt-radio-idf-bootloader-0x1000.bin"
-[[ -f "$PARTITION_SRC" ]] && cp "$PARTITION_SRC" "$OUT_DIR/esp32-bt-radio-idf-partition-table-0x8000.bin"
-[[ -f "$LFS_SRC" ]] && cp "$LFS_SRC" "$OUT_DIR/esp32-bt-radio-idf-littlefs-0x3C0000.bin"
+MKLITTLEFS="/mnt/sdb1/esp32/env/.platformio/packages/tool-mklittlefs/mklittlefs"
+if [ -x "$MKLITTLEFS" ]; then
+    info "生成 littlefs 镜像 ..."
+    mkdir -p "$BUILD_DIR/littlefs"
+    "$MKLITTLEFS" -c "$DATA_DIR" -s 262144 "$LFS_SRC" 2>&1 | tail -3
+fi
+
+# 缺件直接报错，不再静默跳过
+for pair in \
+    "bootloader|$BOOTLOADER_SRC" \
+    "partition-table|$PARTITION_SRC" \
+    "littlefs|$LFS_SRC"; do
+    label="${pair%%|*}"; path="${pair#*|}"
+    if [[ -z "$path" || ! -f "$path" ]]; then
+        error "缺少 $label 产物（$path），无法生成完整 4 固件 + 全量包"
+        exit 1
+    fi
+done
+
+cp "$BOOTLOADER_SRC" "$OUT_DIR/$BOOTLOADER_NAME"
+cp "$PARTITION_SRC" "$OUT_DIR/$PARTITION_NAME"
+cp "$LFS_SRC" "$OUT_DIR/$LITTLEFS_NAME"
 
 # merge_bin
 ESPTOOL=$(command -v esptool.py 2>/dev/null || echo "")
-if [[ -n "$ESPTOOL" && -f "$BOOTLOADER_SRC" && -f "$PARTITION_SRC" ]]; then
-    python3 "$ESPTOOL" --chip esp32 merge_bin -o "$OUT_DIR/$MERGED_NAME" \
-        --flash_mode qio --flash_freq 40m --flash_size 4MB \
-        0x1000 "$BOOTLOADER_SRC" \
-        0x8000 "$PARTITION_SRC" \
-        0x10000 "$FW_SRC" \
-        0x3C0000 "$LFS_SRC" 2>&1 | tail -3
+if [[ -z "$ESPTOOL" ]]; then
+    error "找不到 esptool.py，无法生成全量包"
+    exit 1
 fi
+python3 "$ESPTOOL" --chip esp32 merge_bin -o "$OUT_DIR/$MERGED_NAME" \
+    --flash_mode qio --flash_freq 40m --flash_size 4MB \
+    0x1000 "$BOOTLOADER_SRC" \
+    0x8000 "$PARTITION_SRC" \
+    0x10000 "$FW_SRC" \
+    0x3C0000 "$LFS_SRC" 2>&1 | tail -3
 
 # 分发
 for dist_dir in "${DIST_DIRS[@]}"; do
@@ -127,7 +187,7 @@ echo ""
 info "编译完成！"
 info "  输出: $OUT_DIR/"
 info "    1. $FW_NAME"
-info "    2. esp32-bt-radio-idf-bootloader-0x1000.bin"
-info "    3. esp32-bt-radio-idf-partition-table-0x8000.bin"
-info "    4. esp32-bt-radio-idf-littlefs-0x3C0000.bin"
+info "    2. $BOOTLOADER_NAME"
+info "    3. $PARTITION_NAME"
+info "    4. $LITTLEFS_NAME"
 info "    5. $MERGED_NAME（全量包，一键烧录 0x0）"
