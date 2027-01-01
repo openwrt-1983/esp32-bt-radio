@@ -4066,6 +4066,7 @@ let btMode = null;
 let btDevices = [];
 let btLastMac = '';
 let btGain = null;
+let btKeys = [];
 try {
 const st = await fetch('/bt/status', { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
 if (st && typeof st.mode === 'number') {
@@ -4077,13 +4078,17 @@ const dv = await fetch('/bt/devices', { cache: 'no-store' }).then(r => r.ok ? r.
 if (dv && Array.isArray(dv.bonded)) {
 btDevices = dv.bonded.filter(d => d && d.mac);
 }
+const kd = await fetch('/bt/keys', { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
+if (kd && Array.isArray(kd.keys)) btKeys = kd.keys;
 } catch (e) {}
+const btKeyMap = {};
+for (const k of btKeys) if (k && k.mac && k.key) btKeyMap[k.mac.toLowerCase()] = k;
 const lines = [
 '# esp32-bt-radio 配置文件',
 '# 导出时间：' + new Date().toLocaleString(),
 '# 格式：[段名] + 每行 字段=值；可直接编辑本文件，保存后在页面点「导入配置文件」恢复',
 '# [网络] 每行：SSID=密码（第 1 条为默认优先连接；开放网络密码留空）',
-'# [蓝牙] mode=0/1/2；last=最近连接的设备 MAC；device=MAC=名称（每行一台，导入后自动回连）',
+'# [蓝牙] mode=0/1/2；last=最近连接的设备 MAC；device=MAC=名称；key=MAC=密钥:类型:PIN:SC[:COD]（配对密钥，导入后免重新配对；含密钥，请勿外传）',
 '# [音量] volume=0-100（只写数字，0 静音，100 最大，如 60）',
 '# [显示] brightness=0-255、flip180=0 或 1、led_brightness=0-255、wake_on_sleep=0 或 1、screen_off_min=1-30',
 '# [收藏]/[电台]/[播客] 每行：名称=URL',
@@ -4096,6 +4101,13 @@ const lines = [
 ...(btGain ? ['gain=' + btGain] : []),
 ...(btLastMac ? ['last=' + btLastMac] : []),
 ...btDevices.map(d => 'device=' + d.mac + '=' + (d.name || '')),
+...btDevices.map(d => {
+const k = btKeyMap[(d.mac || '').toLowerCase()];
+if (!k) return '';
+let val = k.key + ':' + k.type + ':' + k.pin + ':' + k.sc;
+if (typeof k.cod === 'number') val += ':' + k.cod;
+return 'key=' + d.mac + '=' + val;
+}).filter(Boolean),
 '',
 '[音量]',
 'volume=' + (document.getElementById('np-vol') ? document.getElementById('np-vol').value : '60'),
@@ -4475,12 +4487,13 @@ podcast_favs: podcastFavorites
 feedback.textContent = '导入未完成（电台/播客/收藏保存失败）：' + e.message + '，已取消重启，请重试';
 return;
 }
-// [蓝牙] 段：设备名/最近设备/模式 写入 NVS（不立即重启，导入末尾统一重启生效）
+// [蓝牙] 段：设备名/最近设备/模式/增益/配对密钥写入 NVS（不立即重启，导入末尾统一重启生效）
 if (btLines.length) {
 let btMode = null;
 let btLast = '';
 let btGain = null;
 const btDevices = [];
+const btKeys = [];
 for (const l of btLines) {
 const p = splitConfigPair(l);
 if (!p) continue;
@@ -4495,11 +4508,30 @@ btLast = p[1].trim();
 } else if (p[0] === 'device') {
 const q = splitConfigPair(p[1]);
 if (q && q[0]) btDevices.push({ mac: q[0].trim(), name: (q[1] || '').trim() });
+} else if (p[0] === 'key') {
+const q = splitConfigPair(p[1]);
+if (q && q[0]) {
+const parts = (q[1] || '').trim().split(':');
+if (/^[0-9a-fA-F]{32}$/.test(parts[0] || '')) {
+const kt = parseInt(parts[1], 10);
+const kp = parseInt(parts[2], 10);
+const keyObj = {
+mac: q[0].trim(),
+key: parts[0].toLowerCase(),
+type: Number.isFinite(kt) ? kt : 7,
+pin: Number.isFinite(kp) ? kp : 0,
+sc: parts[3] || '00'
+};
+const kc = parseInt(parts[4], 10);
+if (Number.isFinite(kc)) keyObj.cod = kc;
+btKeys.push(keyObj);
 }
 }
-if (btMode !== null || btDevices.length || btLast || btGain) {
+}
+}
+if (btMode !== null || btDevices.length || btLast || btGain || btKeys.length) {
 try {
-await postJsonChecked('/bt/import', { mode: btMode, last_mac: btLast, devices: btDevices, gain: btGain });
+await postJsonChecked('/bt/import', { mode: btMode, last_mac: btLast, devices: btDevices, gain: btGain, keys: btKeys });
 } catch (e) {
 feedback.textContent = '导入未完成（蓝牙设备保存失败）：' + e.message + '，已取消重启，请重试';
 return;

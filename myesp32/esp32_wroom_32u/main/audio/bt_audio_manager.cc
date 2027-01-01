@@ -47,7 +47,27 @@
 #include "audio_codec.h"
 #include "oled_display.h"
 
+#include <cstddef>
 #include <string>
+
+// Bluedroid 内部 bond 配置存储（NVS namespace "bt_config.conf"）：配对密钥 LinkKey
+// 就存在这里。通过 btc_config_* 读写，使配置文件导出/导入可携带配对密钥，刷机后
+// 导入配置无需重新配对即可回连。符号来自 IDF bt 组件（libbt.a）。
+extern "C" {
+struct btc_config_section_iter_t;
+bool btc_config_get_int(const char* section, const char* key, int* value);
+bool btc_config_set_int(const char* section, const char* key, int value);
+bool btc_config_get_bin(const char* section, const char* key, uint8_t* value, size_t* length);
+bool btc_config_set_bin(const char* section, const char* key, const uint8_t* value, size_t length);
+bool btc_config_exist(const char* section, const char* key);
+void btc_config_flush(void);
+void btc_config_lock(void);
+void btc_config_unlock(void);
+const btc_config_section_iter_t* btc_config_section_begin(void);
+const btc_config_section_iter_t* btc_config_section_end(void);
+const btc_config_section_iter_t* btc_config_section_next(const btc_config_section_iter_t* section);
+const char* btc_config_section_name(const btc_config_section_iter_t* section);
+}
 
 // main.cc 里的全局对象
 extern AudioCodec* g_audio_codec;
@@ -269,6 +289,25 @@ bool StrToBda(const char* s, uint8_t out[6]) {
         ++nib_count;
     }
     return nib_count == 12;
+}
+
+// 严格 hex 字符串 → 二进制，长度必须恰好 maxlen 字节
+int HexToBin(const char* s, uint8_t* out, int maxlen) {
+    if (!s) return -1;
+    auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    int len = 0;
+    while (s[0] && s[1] && len < maxlen) {
+        int hi = nib(s[0]), lo = nib(s[1]);
+        if (hi < 0 || lo < 0) return -1;
+        out[len++] = static_cast<uint8_t>((hi << 4) | lo);
+        s += 2;
+    }
+    return (s[0] == '\0' && len == maxlen) ? len : -1;
 }
 
 bool PostEvent(uint8_t type, uint8_t arg = 0, uint8_t arg2 = 0, const uint8_t* bda = nullptr) {
@@ -1562,6 +1601,64 @@ int BuildDevicesJson(char* buf, int cap) {
     return j.n;
 }
 
+// 导出 Bluedroid bond 密钥（NVS "bt_config.conf" 里每个 MAC section 的 LinkKey 等字段）
+int BuildBondKeysJson(char* buf, int cap) {
+    if (!buf || cap <= 0) return -1;
+    struct BondKey {
+        uint8_t bda[6];
+        uint8_t link_key[16];
+        uint8_t sc;
+        int type;
+        int pin;
+        int cod;
+        bool has_cod;
+    };
+    BondKey keys[16];
+    int n = 0;
+    btc_config_lock();
+    for (const btc_config_section_iter_t* it = btc_config_section_begin();
+         it != btc_config_section_end() && n < 16;
+         it = btc_config_section_next(it)) {
+        const char* sec = btc_config_section_name(it);
+        if (!sec || !StrToBda(sec, keys[n].bda)) continue;  // 只处理 MAC section
+        size_t len = sizeof(keys[n].link_key);
+        int type = 0, pin = 0, cod = 0;
+        uint8_t sc = 0;
+        size_t sc_len = 1;
+        if (!btc_config_get_bin(sec, "LinkKey", keys[n].link_key, &len) || len != 16) continue;
+        if (!btc_config_get_int(sec, "LinkKeyType", &type)) continue;
+        btc_config_get_int(sec, "PinLength", &pin);
+        btc_config_get_bin(sec, "SCSupport", &sc, &sc_len);
+        keys[n].has_cod = btc_config_get_int(sec, "DevClass", &cod);
+        keys[n].type = type;
+        keys[n].pin = pin;
+        keys[n].sc = sc;
+        keys[n].cod = cod;
+        n++;
+    }
+    btc_config_unlock();
+    JBuf j{buf, cap, 0};
+    j.add("{\"keys\":[");
+    static const char* kH = "0123456789abcdef";
+    for (int i = 0; i < n; ++i) {
+        if (i) j.add(",");
+        char mac[18];
+        BdaToStr(keys[i].bda, mac);
+        char hex[33];
+        for (int b = 0; b < 16; ++b) {
+            hex[b * 2] = kH[keys[i].link_key[b] >> 4];
+            hex[b * 2 + 1] = kH[keys[i].link_key[b] & 0x0f];
+        }
+        hex[32] = '\0';
+        j.addf("{\"mac\":\"%s\",\"key\":\"%s\",\"type\":%d,\"pin\":%d,\"sc\":\"%02x\"",
+               mac, hex, keys[i].type, keys[i].pin, keys[i].sc);
+        if (keys[i].has_cod) j.addf(",\"cod\":%d", keys[i].cod);
+        j.add("}");
+    }
+    j.add("]}");
+    return j.n;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- 对外 C 接口（配网组件 weak 调用）
@@ -1575,9 +1672,14 @@ extern "C" int bt_audio_devices_json(char* buf, int cap) {
     return BuildDevicesJson(buf, cap);
 }
 
-// 配置文件导入 [蓝牙] 段：{"mode":0-2,"last_mac":"...","devices":[{"mac","name"}...]}
-// 只写 NVS（名字/模式/最近设备），不重启——导入流程末尾统一重启后生效。
-// 配对密钥本身在蓝牙控制器 NVS 里无法凭 MAC 复制；导入后自动回连会触发重新配对（Just Works 自动确认）。
+extern "C" int bt_audio_bond_keys_json(char* buf, int cap) {
+    return BuildBondKeysJson(buf, cap);
+}
+
+// 配置文件导入 [蓝牙] 段：{"mode":0-2,"last_mac":"...","devices":[{"mac","name"}...],
+//                          "gain":25-400,"keys":[{"mac","key","type","pin","sc","cod"}...]}
+// 只写 NVS（名字/模式/最近设备/增益/配对密钥），不重启——导入流程末尾统一重启后生效。
+// keys 写回 Bluedroid bond 存储（bt_config.conf），重启后协议栈自动加载，无需重新配对。
 extern "C" int bt_audio_import_config(const char* json) {
     if (!json) return -1;
     cJSON* root = cJSON_Parse(json);
@@ -1626,6 +1728,38 @@ extern "C" int bt_audio_import_config(const char* json) {
         s_tx_gain.store(gain->valueint, std::memory_order_relaxed);
         BtGainSave(gain->valueint);
         rc = 0;
+    }
+    // keys：恢复配对密钥（LinkKey 等）到 Bluedroid bond NVS，导入末尾重启后协议栈自动加载
+    cJSON* keys = cJSON_GetObjectItemCaseSensitive(root, "keys");
+    if (cJSON_IsArray(keys)) {
+        btc_config_lock();
+        cJSON* k = nullptr;
+        cJSON_ArrayForEach(k, keys) {
+            cJSON* mac = cJSON_GetObjectItemCaseSensitive(k, "mac");
+            cJSON* key = cJSON_GetObjectItemCaseSensitive(k, "key");
+            cJSON* type = cJSON_GetObjectItemCaseSensitive(k, "type");
+            cJSON* pin = cJSON_GetObjectItemCaseSensitive(k, "pin");
+            cJSON* sc = cJSON_GetObjectItemCaseSensitive(k, "sc");
+            cJSON* cod = cJSON_GetObjectItemCaseSensitive(k, "cod");
+            if (!cJSON_IsString(mac) || !mac->valuestring ||
+                !cJSON_IsString(key) || !key->valuestring) continue;
+            uint8_t bda[6];
+            if (!StrToBda(mac->valuestring, bda)) continue;
+            uint8_t link_key[16];
+            if (HexToBin(key->valuestring, link_key, 16) != 16) continue;
+            uint8_t sc_support = 0;
+            if (cJSON_IsString(sc) && sc->valuestring) HexToBin(sc->valuestring, &sc_support, 1);
+            char sec[18];
+            BdaToStr(bda, sec);  // 与 bdaddr_to_string 一致：小写 xx:xx:xx:xx:xx:xx
+            btc_config_set_int(sec, "LinkKeyType", cJSON_IsNumber(type) ? type->valueint : 7);
+            btc_config_set_int(sec, "PinLength", cJSON_IsNumber(pin) ? pin->valueint : 0);
+            btc_config_set_bin(sec, "LinkKey", link_key, sizeof(link_key));
+            btc_config_set_bin(sec, "SCSupport", &sc_support, 1);
+            if (cJSON_IsNumber(cod)) btc_config_set_int(sec, "DevClass", cod->valueint);
+            rc = 0;
+        }
+        btc_config_flush();
+        btc_config_unlock();
     }
     cJSON_Delete(root);
     return rc;

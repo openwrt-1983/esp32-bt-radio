@@ -44,6 +44,7 @@
 extern "C" {
 int bt_audio_status_json(char* buf, int cap) __attribute__((weak));
 int bt_audio_devices_json(char* buf, int cap) __attribute__((weak));
+int bt_audio_bond_keys_json(char* buf, int cap) __attribute__((weak));
 int bt_audio_set_mode(int mode) __attribute__((weak));
 int bt_audio_start_scan(void) __attribute__((weak));
 int bt_audio_stop_scan(void) __attribute__((weak));
@@ -2946,6 +2947,28 @@ setInterval(pull, 1500);
     };
     ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &bt_devices));
 
+    // GET /bt/keys  导出 Bluedroid bond 配对密钥（LinkKey 等），供配置文件导出携带
+    const httpd_uri_t bt_keys = {
+        .uri = "/bt/keys", .method = HTTP_GET,
+        .handler = [](httpd_req_t* req) -> esp_err_t {
+            constexpr int kCap = 4096;
+            char* out = static_cast<char*>(malloc(kCap));
+            if (!out) {
+                return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+            }
+            int n = -1;
+            if (bt_audio_bond_keys_json) {
+                n = bt_audio_bond_keys_json(out, kCap);
+            }
+            esp_err_t err = (n > 0) ? BtSendJson(req, out)
+                                    : BtSendJson(req, "{\"keys\":[]}");
+            free(out);
+            return err;
+        },
+        .user_ctx = nullptr,
+    };
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &bt_keys));
+
     // POST /bt/mode  Body: {"mode": 0|1|2}（0 关闭 / 1 蓝牙发射 A2DP Source / 2 蓝牙音箱 A2DP Sink）
     const httpd_uri_t bt_mode = {
         .uri = "/bt/mode", .method = HTTP_POST,
@@ -3049,15 +3072,18 @@ setInterval(pull, 1500);
     };
     ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &bt_gain));
 
-    // POST /bt/import  Body: {"mode":0-2,"last_mac":"...","devices":[{"mac","name"}...]}
-    // 配置文件导入 [蓝牙] 段：只写 NVS（模式/设备名/最近设备），不立即重启
+    // POST /bt/import  Body: {"mode":0-2,"last_mac":"...","devices":[...],"gain":...,"keys":[...]}
+    // 配置文件导入 [蓝牙] 段：写 NVS（模式/设备名/最近设备/增益/配对密钥），不立即重启
     const httpd_uri_t bt_import = {
         .uri = "/bt/import", .method = HTTP_POST,
         .handler = [](httpd_req_t* req) -> esp_err_t {
-            char buf[2048] = {};
-            if (!BtReadJsonBody(req, buf, sizeof(buf))) return ESP_FAIL;
-            int rc = bt_audio_import_config ? bt_audio_import_config(buf) : -1;
-            return BtSendResult(req, rc);
+            constexpr size_t kCap = 6144;   // 含配对密钥，堆分配避免占 httpd 任务栈
+            char* buf = static_cast<char*>(calloc(1, kCap));
+            if (!buf) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+            bool ok = BtReadJsonBody(req, buf, kCap);
+            int rc = ok && bt_audio_import_config ? bt_audio_import_config(buf) : -1;
+            free(buf);
+            return ok ? BtSendResult(req, rc) : ESP_FAIL;
         },
         .user_ctx = nullptr,
     };
