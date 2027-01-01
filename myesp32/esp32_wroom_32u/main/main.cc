@@ -235,6 +235,12 @@ static void led_task(void* arg) {
         if (want_on != s_led_on) {
             s_led_on = want_on;
             led_write(s_led_on);
+            static TickType_t last_flip_tick = 0;
+            TickType_t now_tick = xTaskGetTickCount();
+            ESP_LOGI(TAG, "LED flip %s, interval=%lu ms (mode=%d)",
+                     s_led_on.load() ? "ON " : "OFF",
+                     (unsigned long)pdTICKS_TO_MS(now_tick - last_flip_tick), mode);
+            last_flip_tick = now_tick;
         }
         // 息屏超时：无按键/网页操作超过设定分钟则关屏（GDDRAM 保持，唤醒即恢复）
         if (s_screen_on && s_screen_off_min > 0 &&
