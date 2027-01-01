@@ -52,7 +52,7 @@ void AudioCodec::Start() {
 
     i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(static_cast<uint32_t>(output_sample_rate_)),
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
         .gpio_cfg = {
             .mclk = I2S_GPIO_UNUSED,
             .bclk = I2S_BCLK,
@@ -62,6 +62,9 @@ void AudioCodec::Start() {
             .invert_flags = {},
         },
     };
+    // 单声道槽 + BOTH 掩码：同一采样复制到左右两个时槽，MAX98357A 输出正常电平。
+    // 之前立体声槽 + 电台单声道数据 → 被按一半速度播放 = 音调变低的"变声器"效果
+    std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
 
     // 【无声根治】IDF 5.x 新 I2S 驱动 init 后通道是 READY 态，必须 enable 才启动

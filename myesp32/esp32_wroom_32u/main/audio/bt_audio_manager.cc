@@ -716,6 +716,12 @@ void SinkOutputTask(void*) {
             if (!codec->output_enabled()) {
                 codec->EnableOutput(true);
             }
+            // I2S 槽已改为单声道（BOTH 掩码），立体声数据先原地左右平均下混
+            int frames = got / 2;
+            for (int i = 0; i < frames; ++i) {
+                chunk[i] = (int16_t)(((int32_t)chunk[i * 2] + chunk[i * 2 + 1]) / 2);
+            }
+            chunk.resize(frames);
             t_sink_write = true;   // 钩子放行本次本地输出
             codec->OutputData(chunk);
             t_sink_write = false;
