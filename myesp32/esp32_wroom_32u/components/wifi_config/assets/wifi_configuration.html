@@ -1556,14 +1556,6 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 </div>
 </div>
 <div class="section">
-<h4 data-lang="debug_resample">音频三次插值重采样</h4>
-<p class="config-note" data-lang="debug_resample_note">开启后电台重采样改用三次插值（Hermite），消除 44.1kHz→16kHz 线性插值的“颤抖/打哆嗦”听感。默认关闭，勾选保存后重启或切台生效。</p>
-<div class="brightness-row">
-<label class="flip-switch"><input type="checkbox" id="resample-hermite"><span data-lang="debug_resample_label">启用三次插值重采样</span></label>
-<span id="resample-hermite-state" class="live-val">—</span>
-</div>
-</div>
-<div class="section">
 <h4 data-lang="debug_heaptrace">堆统计调试钩子</h4>
 <p class="config-note" data-lang="debug_heaptrace_note">勾选后启用逐模块堆占用统计（内部堆约 +3.5KB，默认关闭）。不写 NVS / 不进配置文件导出导入；每次启动默认关闭（重启即失效）。仅调试用，查完请取消勾选。</p>
 <div class="brightness-row">
@@ -3479,7 +3471,7 @@ document.getElementById(tabName + '-tab').classList.add('active');
 document.querySelector(`.tab[onclick="switchTab('${tabName}')"]`).classList.add('active');
 if (tabName === 'radio') loadRadioTab();
 if (tabName === 'bt') loadBtTab();
-if (tabName === 'debug') { loadScreenBrightness(); loadLedBrightness(); loadMicGain(); loadScreenFlip(); loadWakeSleep(); loadScreenOffMinutes(); loadResample(); loadHeapTrace(); startDebugPolling(); }
+if (tabName === 'debug') { loadScreenBrightness(); loadLedBrightness(); loadScreenFlip(); loadScreenOffMinutes(); loadHeapTrace(); startDebugPolling(); }
 if (!fromHash && location.hash !== '#' + tabName) {
 history.pushState(null, '', '#' + tabName);
 }
@@ -3633,61 +3625,6 @@ if (data && typeof data.value === 'number') applyFlipValue(data.value);
 .catch(() => {});
 }
 
-/**
-* 三次插值重采样开关（默认关，勾选保存后重启/切台生效）：串行防并发占满 socket
-*/
-let resampleInFlight = false;
-let resamplePending = null;
-let lastResampleTouch = 0;
-
-function applyResampleValue(value) {
-const el = document.getElementById('resample-hermite');
-const st = document.getElementById('resample-hermite-state');
-if (el) el.checked = !!value;
-if (st) st.textContent = value ? '已启用（重启生效）' : '关闭';
-}
-
-function sendResample(value) {
-if (resampleInFlight) {
-resamplePending = value;
-return Promise.resolve();
-}
-resampleInFlight = true;
-const p = fetch('/audio/resample_hermite', {
-method: 'POST',
-headers: { 'Content-Type': 'application/json' },
-body: JSON.stringify({ value: value ? 1 : 0 })
-}).finally(() => { resampleInFlight = false; });
-if (resamplePending !== null) {
-const next = resamplePending;
-resamplePending = null;
-p.then(() => sendResample(next));
-}
-return p.catch(() => {});
-}
-
-const resampleBox = document.getElementById('resample-hermite');
-if (resampleBox) {
-resampleBox.addEventListener('change', function () {
-// 重启才生效的配置项：勾选本地立即保持（不被轮询弹回），POST 写 NVS
-applyResampleValue(this.checked);
-document.getElementById('resample-hermite-state').textContent = '保存中…';
-sendResample(this.checked).then(() => {
-document.getElementById('resample-hermite-state').textContent = this.checked ? '已保存，重启生效' : '已保存（关闭）';
-}).catch(() => {
-document.getElementById('resample-hermite-state').textContent = this.checked ? '已保存，重启生效' : '已保存（关闭）';
-});
-});
-}
-
-function loadResample() {
-fetch('/audio/resample_hermite', { cache: 'no-store' })
-.then(response => response.json())
-.then(data => {
-if (data && typeof data.value === 'number') applyResampleValue(data.value);
-})
-.catch(() => {});
-}
 /**
 * 堆统计调试钩子（RTC 临时区开关，默认关，勾选立即生效+重启保持）：串行防并发占满 socket
 */
@@ -4149,7 +4086,6 @@ const sections = { '[网络]': 'wifi', '[显示]': 'display', '[音频]': 'audio
 let current = null;
 const wifiLines = [];
 const displayLines = [];
-const audioLines = [];
 const advancedLines = [];
 const stationLines = [];
 const podcastLines = [];
@@ -4162,7 +4098,6 @@ if (t.startsWith('#') || t === '') return;
 if (sections[t]) { current = sections[t]; return; }
 if (current === 'wifi') wifiLines.push(t);
 else if (current === 'display') displayLines.push(t);
-else if (current === 'audio') audioLines.push(t);
 else if (current === 'advanced') advancedLines.push(t);
 else if (current === 'stations') stationLines.push(t);
 else if (current === 'podcasts') podcastLines.push(t);
@@ -4277,24 +4212,6 @@ try {
 await postJsonChecked('/screen/off_minutes', { value: screenOffMin });
 } catch (e) {
 feedback.textContent = '导入未完成（息屏时间保存失败）：' + e.message + '，已取消重启，请重试';
-return;
-}
-}
-let resampleHermite = null;
-for (const l of audioLines) {
-const p = splitConfigPair(l);
-if (!p) continue;
-if (p[0] === 'resample_hermite') {
-const raw = p[1].trim().toLowerCase();
-resampleHermite = (raw === '1' || raw === 'true' || raw === 'on') ? 1 : 0;
-}
-}
-if (resampleHermite !== null) {
-applyResampleValue(resampleHermite);
-try {
-await postJsonChecked('/audio/resample_hermite', { value: resampleHermite });
-} catch (e) {
-feedback.textContent = '导入未完成（重采样开关保存失败）：' + e.message + '，已取消重启，请重试';
 return;
 }
 }
