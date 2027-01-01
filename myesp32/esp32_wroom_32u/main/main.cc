@@ -289,7 +289,11 @@ extern "C" void app_main(void) {
     static WroomAudioCodec codec;
     g_audio_codec = &codec;
     codec.Start();
-    ESP_LOGI(TAG, "AudioCodec started, free heap: %u", (unsigned)esp_get_free_heap_size());
+    // AudioCodec::Start() 已从 NVS "storage"/"vol" 恢复音量；同步到网页/按键用的
+    // 全局变量，避免重启后网页显示 70 而实际播放音量是 NVS 里的值（导入配置文件后
+    // 页面音量不对的根因）。
+    volume = codec.output_volume();
+    ESP_LOGI(TAG, "AudioCodec started, volume=%d, free heap: %u", volume, (unsigned)esp_get_free_heap_size());
 
     // 蓝牙（配网页「蓝牙」页切换，保存在 NVS bt/mode）：
     //   mode 0 关闭并归还蓝牙预留内存；mode 1 网络电台→蓝牙耳机（正常模式运行）；
