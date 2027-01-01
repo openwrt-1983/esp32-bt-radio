@@ -141,6 +141,22 @@ patch_btc_source_queue() {
 }
 patch_btc_source_queue
 
+# 补丁 Bluedroid A2DP Sink 接收队列深度：IDF 写死 25 帧（~500ms 抖动缓冲），
+# 收模式（蓝牙音箱）下 RxSbcQ 每帧按 MTU 占 BT_HDR+SBC 堆，25 帧峰值占十几 KB。
+# 用户只用收/发两个功能、单设备，10 帧（~200ms）足够抗链路抖动，省一半峰值堆。
+# 幂等：已补丁则跳过。
+patch_btc_sink_queue() {
+    local rel="components/bt/host/bluedroid/btc/profile/std/a2dp"
+    for f in "$IDF_PATH/$rel/btc_a2dp_sink.c" "$IDF_PATH/$rel/btc_a2dp_sink_ext_coedc.c"; do
+        [[ -f "$f" ]] || { warn "未找到 $f，跳过 RX 队列补丁"; continue; }
+        if grep -q "MAX_OUTPUT_A2DP_SNK_FRAME_QUEUE_SZ[[:space:]]*(25)" "$f"; then
+            sed -i 's/\(#define MAX_OUTPUT_A2DP_SNK_FRAME_QUEUE_SZ[[:space:]]*\)(25)/\1(10)/' "$f"
+            info "补丁: $(basename "$f") A2DP RX 队列 25 -> 10（省约一半收侧峰值堆）"
+        fi
+    done
+}
+patch_btc_sink_queue
+
 # 真正的内部堆优化：A2DP Source SBC 帧静态池。
 # 之前不断缩小 BTC_MEDIA_AA_BUF_SIZE(4112->1040->528) 只是「躲碎片」：
 # btc_media_aa_prep_sbc_2_send 每 20ms osi_malloc(528)/osi_free 一次，与电台拉流/
@@ -268,11 +284,11 @@ ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 8
 # 蓝牙协议栈省内存（老构建目录沿用旧 sdkconfig 时也要钉住）
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN 1
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN 0
-ensure_sdkconfig CONFIG_BT_ALARM_MAX_NUM 24
+ensure_sdkconfig CONFIG_BT_ALARM_MAX_NUM 12
 ensure_sdkconfig CONFIG_BT_BTU_TASK_STACK_SIZE 3584
 ensure_sdkconfig CONFIG_BT_BTC_TASK_STACK_SIZE 2560
 ensure_sdkconfig CONFIG_BT_ACL_CONNECTIONS 1
-ensure_sdkconfig CONFIG_BT_SMP_MAX_BONDS 5
+ensure_sdkconfig CONFIG_BT_SMP_MAX_BONDS 2
 ensure_sdkconfig_unset CONFIG_BT_AVRCP_CT_COVER_ART_ENABLED
 ensure_sdkconfig_unset CONFIG_BT_GOEPC_ENABLED
 # 省电全关：WiFi modem sleep 已在代码里 WIFI_PS_NONE，这里关掉蓝牙控制器 modem sleep（default y，需显式 unset）
