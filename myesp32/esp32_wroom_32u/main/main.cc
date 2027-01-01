@@ -14,6 +14,10 @@
 #include "audio/audio_codec.h"
 #include "audio/radio_player.h"
 #include "display/oled_display.h"
+#include "wifi_setup.h"
+#include "wifi_configuration_ap.h"
+#include <cstdio>
+#include <string>
 
 #define TAG "main"
 
@@ -53,20 +57,6 @@ public:
     WroomAudioCodec() : AudioCodec() {}
 };
 
-static void wifi_init_sta() {
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    wifi_config_t wifi_config = {};
-    const char* ssid = "YourWiFi";
-    const char* pass = "YourPassword";
-    strlcpy((char*)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid));
-    strlcpy((char*)wifi_config.sta.password, pass, sizeof(wifi_config.sta.password));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
-    ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_LOGI(TAG, "WiFi started, connecting to %s...", ssid);
-}
-
 static void button_task(void* arg) {
     gpio_config_t btn_cfg = {
         .pin_bit_mask = (1ULL << BTN_PREV) | (1ULL << BTN_PLAY) | (1ULL << BTN_NEXT),
@@ -77,26 +67,39 @@ static void button_task(void* arg) {
     };
     gpio_config(&btn_cfg);
 
+    // 只在“松开→按下”的边沿动作一次，避免按键一直低电平时反复触发
+    bool prev_down = false, play_down = false, next_down = false;
+    bool prev_l = false, play_l = false, next_l = false;
     while (true) {
-        bool prev_pressed = gpio_get_level(BTN_PREV) == 0;
-        bool play_pressed = gpio_get_level(BTN_PLAY) == 0;
-        bool next_pressed = gpio_get_level(BTN_NEXT) == 0;
+        bool prev_r = gpio_get_level(BTN_PREV) == 0;
+        bool play_r = gpio_get_level(BTN_PLAY) == 0;
+        bool next_r = gpio_get_level(BTN_NEXT) == 0;
+        // 连续两次采样一致才算有效（50ms 消抖）
+        bool prev_pressed = prev_r && prev_l;
+        bool play_pressed = play_r && play_l;
+        bool next_pressed = next_r && next_l;
+        prev_l = prev_r; play_l = play_r; next_l = next_r;
 
-        if (prev_pressed) {
+        bool prev_edge = prev_pressed && !prev_down;
+        bool play_edge = play_pressed && !play_down;
+        bool next_edge = next_pressed && !next_down;
+        prev_down = prev_pressed; play_down = play_pressed; next_down = next_pressed;
+
+        if (prev_edge) {
             current_station = (current_station - 1 + NUM_STATIONS) % NUM_STATIONS;
             ESP_LOGI(TAG, "Prev: %s", STATIONS[current_station].name);
             RadioPlayer::GetInstance().Play(STATIONS[current_station].name, STATIONS[current_station].url);
+            playing = true;
             g_oled->Render(STATIONS[current_station].name, "", true, volume);
-            vTaskDelay(pdMS_TO_TICKS(300));
         }
-        if (next_pressed) {
+        if (next_edge) {
             current_station = (current_station + 1) % NUM_STATIONS;
             ESP_LOGI(TAG, "Next: %s", STATIONS[current_station].name);
             RadioPlayer::GetInstance().Play(STATIONS[current_station].name, STATIONS[current_station].url);
+            playing = true;
             g_oled->Render(STATIONS[current_station].name, "", true, volume);
-            vTaskDelay(pdMS_TO_TICKS(300));
         }
-        if (play_pressed) {
+        if (play_edge) {
             if (playing) {
                 RadioPlayer::GetInstance().Pause();
                 playing = false;
@@ -108,10 +111,139 @@ static void button_task(void* arg) {
                 g_oled->Render(STATIONS[current_station].name, "", true, volume);
                 ESP_LOGI(TAG, "Resumed");
             }
-            vTaskDelay(pdMS_TO_TICKS(300));
         }
-        vTaskDelay(pdMS_TO_TICKS(50));
+        vTaskDelay(pdMS_TO_TICKS(25));
     }
+}
+
+static void on_wifi_connected() {
+    ESP_LOGI(TAG, "WiFi online, playing: %s", STATIONS[0].name);
+    current_station = 0;
+    RadioPlayer::GetInstance().Play(STATIONS[0].name, STATIONS[0].url);
+    playing = true;
+    g_oled->Render(STATIONS[0].name, "", true, volume);
+}
+
+
+// ---------------- Web 控制回调（配网页：网络播放 / 调试 / 状态） ----------------
+static std::string g_web_name;
+static std::string g_web_url;
+static int s_brightness = 0xCF;
+static int s_flip = 0;
+
+static const char* web_display_name() {
+    return g_web_name.empty() ? STATIONS[current_station].name : g_web_name.c_str();
+}
+
+static void ui_save_int(const char* key, int v) {
+    nvs_handle_t nvs;
+    if (nvs_open("ui", NVS_READWRITE, &nvs) != ESP_OK) return;
+    nvs_set_i32(nvs, key, v);
+    nvs_commit(nvs);
+    nvs_close(nvs);
+}
+
+static int ui_load_int(const char* key, int def) {
+    nvs_handle_t nvs;
+    int v = def;
+    if (nvs_open("ui", NVS_READONLY, &nvs) != ESP_OK) return def;
+    if (nvs_get_i32(nvs, key, &v) != ESP_OK) v = def;
+    nvs_close(nvs);
+    return v;
+}
+
+// 首次启动：把内置 4 个电台写进网页电台库（/lfs/radio.json），之后以网页增删改为主
+static void seed_radio_json_if_missing() {
+    FILE* f = fopen("/lfs/radio.json", "r");
+    if (f) { fclose(f); return; }
+    f = fopen("/lfs/radio.json", "w");
+    if (!f) return;
+    fprintf(f, "{\"stations\":[");
+    for (int i = 0; i < NUM_STATIONS; i++) {
+        fprintf(f, "%s{\"name\":\"%s\",\"url\":\"%s\"}", i ? "," : "", STATIONS[i].name, STATIONS[i].url);
+    }
+    fprintf(f, "],\"podcasts\":[],\"favs\":[],\"podcast_favs\":[]}");
+    fclose(f);
+}
+
+static void web_control_init() {
+    s_brightness = ui_load_int("bright", 0xCF);
+    s_flip = ui_load_int("flip", 0);
+    g_oled->SetContrast(s_brightness);
+    g_oled->SetFlip(s_flip);
+
+    // 电台播放/控制
+    WifiConfigurationAp::SetRadioPlayCallback([](const std::string& name, const std::string& url) {
+        g_web_name = name;
+        g_web_url = url;
+        ESP_LOGI(TAG, "Web play: %s (%s)", name.c_str(), url.c_str());
+        RadioPlayer::GetInstance().Play(name, url);
+        playing = true;
+        g_oled->Render(name.c_str(), "", true, volume);
+    });
+    WifiConfigurationAp::SetRadioControlCallback([](const std::string& action) {
+        auto& rp = RadioPlayer::GetInstance();
+        if (action == "pause") {
+            if (playing) {
+                rp.Pause();
+                playing = false;
+                g_oled->Render(web_display_name(), "", false, volume);
+            }
+        } else if (action == "play") {
+            if (!g_web_url.empty()) {
+                if (rp.IsPaused()) rp.Resume();
+                else rp.Play(g_web_name, g_web_url);
+            } else {
+                rp.Play(STATIONS[current_station].name, STATIONS[current_station].url);
+            }
+            playing = true;
+            g_oled->Render(web_display_name(), "", true, volume);
+        } else if (action == "stop") {
+            rp.Stop();
+            playing = false;
+            g_web_name.clear();
+            g_web_url.clear();
+            g_oled->Render("Stopped", "", false, volume);
+        }
+    });
+
+    // 音量
+    WifiConfigurationAp::SetVolumeCallbacks(
+        [](int v) {
+            volume = v;
+            if (g_audio_codec) {
+                if (WifiConfigurationAp::PersistRequested()) g_audio_codec->SetOutputVolume(v);
+                else g_audio_codec->SetOutputVolumeLive(v);
+            }
+            g_oled->Render(web_display_name(), "", playing, volume);
+        },
+        []() { return volume; });
+
+    // 屏幕亮度（SSD1306 对比度）/ 屏幕 180° 翻转
+    WifiConfigurationAp::SetScreenBrightnessCallbacks(
+        [](int v) {
+            if (v < 0) v = 0;
+            if (v > 255) v = 255;
+            s_brightness = v;
+            if (g_oled) g_oled->SetContrast(v);
+            if (WifiConfigurationAp::PersistRequested()) ui_save_int("bright", v);
+        },
+        []() { return s_brightness; });
+    WifiConfigurationAp::SetScreenFlipCallbacks(
+        [](int v) {
+            s_flip = v ? 1 : 0;
+            if (g_oled) g_oled->SetFlip(s_flip);
+            if (WifiConfigurationAp::PersistRequested()) ui_save_int("flip", s_flip);
+        },
+        []() { return s_flip; });
+
+    // 状态页设备状态
+    WifiConfigurationAp::SetDeviceStateGetter([]() -> std::string {
+        if (!playing) return "idle";
+        return RadioPlayer::GetInstance().IsPaused() ? "paused" : "playing";
+    });
+
+    WifiConfigurationAp::InitLogCapture();
 }
 
 extern "C" void app_main(void) {
@@ -152,25 +284,28 @@ extern "C" void app_main(void) {
         ESP_LOGE(TAG, "OLED init failed");
     }
 
-    // 网络
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    wifi_init_sta();
-
-    // AudioCodec
+    // AudioCodec（必须在联网回调可能触发前启动）
     static WroomAudioCodec codec;
     g_audio_codec = &codec;
     codec.Start();
     ESP_LOGI(TAG, "AudioCodec started, free heap: %u", (unsigned)esp_get_free_heap_size());
 
+    // 网页电台库默认值 + Web 控制回调
+    seed_radio_json_if_missing();
+    web_control_init();
+
+    // 网络
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    wifi_setup_set_connected_cb(on_wifi_connected);
+    bool wifi_ok = wifi_setup_connect();
+
     // 按键
     xTaskCreate(button_task, "button", 4096, nullptr, 3, nullptr);
 
-    // 默认电台
-    ESP_LOGI(TAG, "Playing: %s", STATIONS[0].name);
-    RadioPlayer::GetInstance().Play(STATIONS[0].name, STATIONS[0].url);
-    playing = true;
-    g_oled->Render(STATIONS[0].name, "", true, volume);
+    if (!wifi_ok) {
+        g_oled->Render("Config WiFi", "192.168.4.1", false, 0);
+    }
 
     // 主循环
     while (true) {

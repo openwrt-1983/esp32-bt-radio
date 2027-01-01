@@ -1,3 +1,4 @@
 dependencies:
   espressif/esp_audio_codec: "*"
   espressif/esp_audio_effects: "*"
+  espressif/cjson: "*"

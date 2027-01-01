@@ -13,6 +13,10 @@ public:
     bool Init();
     void Render(const char* line1, const char* line2, bool playing, int volume);
     void Clear();
+    void SetContrast(int value);   // 0..255（SSD1306 0x81）
+    void SetFlip(int flip);        // 0=正常 1=旋转180°
+    int contrast() const { return contrast_; }
+    int flip() const { return flip_ ? 1 : 0; }
 
 private:
     void WriteCmd(uint8_t cmd);
@@ -23,6 +27,8 @@ private:
 
     uint8_t buffer_[128 * 32 / 8];  // 512 bytes
     bool initialized_ = false;
+    int contrast_ = 0xCF;
+    bool flip_ = false;
     i2c_master_dev_handle_t i2c_dev_ = nullptr;
 };
 

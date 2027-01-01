@@ -8,6 +8,7 @@ set(SOURCES "audio/audio_codec.cc"
             "audio/m4a_player.cc"
             "audio/flac_player.cc"
             "display/oled_display.cc"
+            "wifi_setup.cc"
             "main.cc"
             )
 
@@ -24,6 +25,9 @@ idf_component_register(SRCS ${SOURCES}
                         mbedtls
                         esp_littlefs
                         esp_http_client
+                        esp_http_server
+                        wifi_config
+                        esp_wifi
                         nvs_flash
                         bt
                         libhelix_aac

@@ -87,6 +87,10 @@ bool OledDisplay::Init() {
 
     memset(buffer_, 0, sizeof(buffer_));
     initialized_ = true;
+    WriteCmd(0x81);
+    WriteCmd((uint8_t)contrast_);
+    WriteCmd(flip_ ? 0xA0 : 0xA1);
+    WriteCmd(flip_ ? 0xC0 : 0xC8);
     ESP_LOGI(TAG, "SSD1306 128x32 init OK");
     return true;
 }
@@ -147,4 +151,21 @@ void OledDisplay::Render(const char* line1, const char* line2, bool playing, int
 void OledDisplay::Clear() {
     memset(buffer_, 0, sizeof(buffer_));
     Flush();
+}
+
+void OledDisplay::SetContrast(int value) {
+    if (value < 0) value = 0;
+    if (value > 255) value = 255;
+    contrast_ = value;
+    if (!initialized_) return;
+    WriteCmd(0x81);
+    WriteCmd((uint8_t)value);
+}
+
+void OledDisplay::SetFlip(int flip) {
+    flip_ = flip != 0;
+    if (!initialized_) return;
+    // 0xA0/0xA1 = 列地址映射，0xC0/0xC8 = COM 扫描方向；同时翻两者即旋转 180°
+    WriteCmd(flip_ ? 0xA0 : 0xA1);
+    WriteCmd(flip_ ? 0xC0 : 0xC8);
 }
