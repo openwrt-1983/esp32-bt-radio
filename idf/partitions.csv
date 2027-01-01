@@ -1,0 +1,27 @@
+# Partition table — dual-OTA from day one (Phase 0), 16 MB flash.
+# App slots are 3 MB each (room for LVGL + esp-adf later). Reserved slots for
+# NVS encryption keys (Phase 7) and core dump (Phase 19) are laid out now so the
+# flash map never has to change once devices are in the field.
+#
+# App partitions must start on a 64 KB (0x10000) boundary. The gap between
+# nvs_keys and ota_0 is the alignment padding — intentional, not wasted by mistake.
+#
+# Name,     Type, SubType,  Offset,    Size,      Flags
+nvs,        data, nvs,      0x9000,    0x5000,
+otadata,    data, ota,      0xe000,    0x2000,
+phy_init,   data, phy,      0x10000,   0x1000,
+nvs_keys,   data, nvs_keys, 0x11000,   0x1000,    encrypted
+ota_0,      app,  ota_0,    0x20000,   0x300000,
+ota_1,      app,  ota_1,    0x320000,  0x300000,
+coredump,   data, coredump, 0x620000,  0x40000,
+# Raw 64 KB ring for the persistent event log (Phase 20). Carved from the
+# front of the previously-unused storage area, so nothing existing moved.
+elog,       data, 0xfe,     0x660000,  0x10000,
+# Radiko Android-app auth key (Phase 30): the ~123 KB aSmartPhone8 full key,
+# too big for the near-full app slot, so it lives here as data (not in the
+# OTA image). Flashed once via parttool; re-flash only if Radiko rotates it.
+radikokey,  data, 0xfe,     0x670000,  0x20000,
+# Nationwide station logos (Phase 30): ~2.7 MB packed RGB565 blob (all 109
+# stations, big+small), mmap'd read-only at runtime. Flashed via parttool.
+logos,      data, 0xfe,     0x690000,  0x300000,
+storage,    data, spiffs,   0x990000,  0x670000,
