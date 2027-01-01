@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <driver/i2c_master.h>
 
 // SSD1306 128x32 OLED 轻量直写驱动（I2C，无 LVGL）
@@ -19,12 +20,14 @@ public:
     int flip() const { return flip_ ? 1 : 0; }
 
 private:
-    void WriteCmd(uint8_t cmd);
-    void WriteData(const uint8_t* data, size_t len);
+    bool WriteRaw(const uint8_t* data, size_t len);
+    bool WriteCmd(uint8_t cmd);
+    bool WriteData(const uint8_t* data, size_t len);
     void Flush();
     void DrawChar(int x, int y, char ch, bool invert);
     void DrawString(int x, int y, const char* s, bool invert);
 
+    std::mutex mutex_;              // 多任务（按键/网页/蓝牙）会同时调用，保护 buffer_ 与 I2C 总线
     uint8_t buffer_[128 * 32 / 8];  // 512 bytes
     bool initialized_ = false;
     int contrast_ = 0xCF;

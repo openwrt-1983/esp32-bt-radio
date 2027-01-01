@@ -1,5 +1,7 @@
 #include "oled_display.h"
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #define TAG "OLED"
 
@@ -76,16 +78,21 @@ bool OledDisplay::Init() {
     }
 
     const uint8_t init_cmds[] = {
+        // 先关显示再配，配置完清 RAM 再开，避免上电随机 RAM 直接显示成雪花
         0xAE, 0xD5, 0x80, 0xA8, 0x1F, 0xD3, 0x00, 0x40,
         // 0x20,0x02 = 页寻址模式：Flush() 用的是 0xB0+page/0x00/0x10 页命令，
         // 若设成 0x20,0x00（水平寻址）这些命令无效，列地址指针不会归零，
         // 每页 128 字节写到错位的行上并循环错位 → 屏幕花屏/闪烁如雪花。
         0x8D, 0x14, 0x20, 0x02, 0xA1, 0xC8, 0xDA, 0x02,
-        0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0xAF,
+        0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6,
+        // 关滚动
+        0x2E,
     };
-    i2c_master_transmit(i2c_dev_, init_cmds, sizeof(init_cmds), 100);
+    WriteRaw(init_cmds, sizeof(init_cmds));
 
     memset(buffer_, 0, sizeof(buffer_));
+    Flush();                       // GDDRAM 全部写 0，清掉上电随机内容
+    WriteCmd(0xAF);                // 清屏后再开显示
     initialized_ = true;
     WriteCmd(0x81);
     WriteCmd((uint8_t)contrast_);
@@ -95,26 +102,41 @@ bool OledDisplay::Init() {
     return true;
 }
 
-void OledDisplay::WriteCmd(uint8_t cmd) {
-    if (!i2c_dev_) return;
-    uint8_t buf[2] = {0x00, cmd};
-    i2c_master_transmit(i2c_dev_, buf, 2, 100);
+// 所有 I2C 写都走这里：失败重试 + 超时放宽到 500ms。
+// 蓝牙/WiFi 抢占时 I2C 中断响应会变慢，单次 100ms 超时偶发失败会让某一页写一半 →
+// 屏幕出现错位雪花。
+bool OledDisplay::WriteRaw(const uint8_t* data, size_t len) {
+    if (!i2c_dev_) return false;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        esp_err_t err = i2c_master_transmit(i2c_dev_, data, len, 500);
+        if (err == ESP_OK) return true;
+        if (attempt < 2) vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    return false;
 }
 
-void OledDisplay::WriteData(const uint8_t* data, size_t len) {
-    if (!i2c_dev_) return;
+bool OledDisplay::WriteCmd(uint8_t cmd) {
+    uint8_t buf[2] = {0x00, cmd};
+    return WriteRaw(buf, 2);
+}
+
+bool OledDisplay::WriteData(const uint8_t* data, size_t len) {
+    if (len > 256) return false;
     uint8_t buf[len + 1];
     buf[0] = 0x40;
     memcpy(buf + 1, data, len);
-    i2c_master_transmit(i2c_dev_, buf, len + 1, 100);
+    return WriteRaw(buf, len + 1);
 }
 
 void OledDisplay::Flush() {
     for (int page = 0; page < 4; page++) {
-        WriteCmd(0xB0 + page);
-        WriteCmd(0x00);
-        WriteCmd(0x10);
-        WriteData(buffer_ + page * 128, 128);
+        // 整页重写：数据发送中途失败时列指针可能已偏，必须连页/列设置一起重发
+        bool ok = false;
+        for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+            ok = WriteCmd(0xB0 + page) && WriteCmd(0x00) && WriteCmd(0x10) &&
+                 WriteData(buffer_ + page * 128, 128);
+        }
+        if (!ok) ESP_LOGW(TAG, "page %d flush failed", page);
     }
 }
 
@@ -139,6 +161,7 @@ void OledDisplay::DrawString(int x, int y, const char* s, bool invert) {
 }
 
 void OledDisplay::Render(const char* line1, const char* line2, bool playing, int volume) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!initialized_) return;
     memset(buffer_, 0, sizeof(buffer_));
     DrawString(0, 0, line1, true);
@@ -149,6 +172,7 @@ void OledDisplay::Render(const char* line1, const char* line2, bool playing, int
 }
 
 void OledDisplay::Clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
     memset(buffer_, 0, sizeof(buffer_));
     Flush();
 }
@@ -156,6 +180,7 @@ void OledDisplay::Clear() {
 void OledDisplay::SetContrast(int value) {
     if (value < 0) value = 0;
     if (value > 255) value = 255;
+    std::lock_guard<std::mutex> lock(mutex_);
     contrast_ = value;
     if (!initialized_) return;
     WriteCmd(0x81);
@@ -164,6 +189,7 @@ void OledDisplay::SetContrast(int value) {
 
 void OledDisplay::SetFlip(int flip) {
     flip_ = flip != 0;
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!initialized_) return;
     // 0xA0/0xA1 = 列地址映射，0xC0/0xC8 = COM 扫描方向；同时翻两者即旋转 180°
     WriteCmd(flip_ ? 0xA0 : 0xA1);
