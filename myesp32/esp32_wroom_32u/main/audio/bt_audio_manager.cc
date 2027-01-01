@@ -325,6 +325,8 @@ void RecordDevice(const uint8_t* bda, const char* name, int rssi, uint32_t cod) 
     e.audio = audio;
 }
 
+bool LookupSavedName(const uint8_t* bda, char* out, int out_cap);   // 定义在下方（持久化段）
+
 bool LookupDeviceName(const uint8_t* bda, char* out, int out_cap) {
     std::lock_guard<std::mutex> lock(s_dev_mutex);
     for (int i = 0; i < s_device_count; ++i) {
@@ -333,12 +335,99 @@ bool LookupDeviceName(const uint8_t* bda, char* out, int out_cap) {
             return true;
         }
     }
-    return false;
+    // 扫描列表里没有（重启后/未扫描过）：查 NVS 持久化的已配对设备名
+    return LookupSavedName(bda, out, out_cap);
 }
 
 void ClearDevices() {
     std::lock_guard<std::mutex> lock(s_dev_mutex);
     s_device_count = 0;
+}
+
+// ------------------------------------------------ 已配对设备名称持久化
+// 扫描列表（s_devices）是易失的：重启/每次扫描 ClearDevices 后就没了，
+// 已配对设备在网页上会显示成"未知设备"。这里把名字存 NVS（bt/names blob，
+// 最多 8 条），并记 last_mac/last_name 供网页在断开/重启后仍显示最近设备。
+struct SavedName { uint8_t bda[6]; char name[kMaxNameLen]; };
+constexpr int kMaxSavedNames = 8;
+SavedName s_saved_names[kMaxSavedNames];
+int s_saved_count = 0;
+char s_last_mac[18] = {};
+char s_last_name[kMaxNameLen] = {};
+
+void LoadSavedNames() {
+    nvs_handle_t h;
+    if (nvs_open("bt", NVS_READONLY, &h) != ESP_OK) return;
+    size_t len = sizeof(s_saved_names);
+    if (nvs_get_blob(h, "names", s_saved_names, &len) == ESP_OK &&
+        len >= sizeof(SavedName)) {
+        s_saved_count = static_cast<int>(len / sizeof(SavedName));
+        if (s_saved_count > kMaxSavedNames) s_saved_count = kMaxSavedNames;
+    }
+    char mac[18] = {}, name[kMaxNameLen] = {};
+    size_t mlen = sizeof(mac), nlen = sizeof(name);
+    if (nvs_get_str(h, "last_mac", mac, &mlen) == ESP_OK) {
+        snprintf(s_last_mac, sizeof(s_last_mac), "%s", mac);
+    }
+    if (nvs_get_str(h, "last_name", name, &nlen) == ESP_OK) {
+        snprintf(s_last_name, sizeof(s_last_name), "%s", name);
+    }
+    nvs_close(h);
+}
+
+void SaveSavedNamesLocked() {
+    nvs_handle_t h;
+    if (nvs_open("bt", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, "names", s_saved_names, sizeof(SavedName) * s_saved_count);
+    nvs_set_str(h, "last_mac", s_last_mac);
+    nvs_set_str(h, "last_name", s_last_name);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+// 记住设备名（配对完成/拿到远端名/连接成功时调用）；同设备更新名，满 8 条挤掉最旧
+void RememberPeerName(const uint8_t* bda, const char* name) {
+    if (!bda || !name || !name[0]) return;
+    std::lock_guard<std::mutex> lock(s_dev_mutex);
+    bool changed = false;
+    int slot = -1;
+    for (int i = 0; i < s_saved_count; ++i) {
+        if (memcmp(s_saved_names[i].bda, bda, 6) == 0) { slot = i; break; }
+    }
+    if (slot >= 0) {
+        if (strcmp(s_saved_names[slot].name, name) != 0) {
+            snprintf(s_saved_names[slot].name, sizeof(s_saved_names[slot].name), "%s", name);
+            changed = true;
+        }
+    } else if (s_saved_count < kMaxSavedNames) {
+        slot = s_saved_count++;
+        memcpy(s_saved_names[slot].bda, bda, 6);
+        snprintf(s_saved_names[slot].name, sizeof(s_saved_names[slot].name), "%s", name);
+        changed = true;
+    } else {
+        memmove(&s_saved_names[0], &s_saved_names[1],
+                sizeof(SavedName) * (kMaxSavedNames - 1));
+        memcpy(s_saved_names[kMaxSavedNames - 1].bda, bda, 6);
+        snprintf(s_saved_names[kMaxSavedNames - 1].name,
+                 sizeof(s_saved_names[kMaxSavedNames - 1].name), "%s", name);
+        changed = true;
+    }
+    BdaToStr(bda, s_last_mac);
+    if (strcmp(s_last_name, name) != 0) {
+        snprintf(s_last_name, sizeof(s_last_name), "%s", name);
+        changed = true;
+    }
+    if (changed) SaveSavedNamesLocked();
+}
+
+bool LookupSavedName(const uint8_t* bda, char* out, int out_cap) {
+    for (int i = 0; i < s_saved_count; ++i) {
+        if (memcmp(s_saved_names[i].bda, bda, 6) == 0 && s_saved_names[i].name[0]) {
+            snprintf(out, static_cast<size_t>(out_cap), "%s", s_saved_names[i].name);
+            return true;
+        }
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------- 环形缓冲
@@ -617,13 +706,12 @@ void SetPeerInfo(bool connected, const uint8_t* bda) {
     if (connected && bda) {
         BdaToStr(bda, s_info.peer_mac);
         char name[kMaxNameLen] = {};
-        if (!LookupDeviceName(bda, name, sizeof(name))) {
-            name[0] = '\0';
+        if (LookupDeviceName(bda, name, sizeof(name))) {
+            RememberPeerName(bda, name);
         }
         snprintf(s_info.peer_name, sizeof(s_info.peer_name), "%s", name);
     } else {
-        s_info.peer_mac[0] = '\0';
-        s_info.peer_name[0] = '\0';
+        // 断开后不清空 peer_mac/peer_name：网页在未连接时仍显示最近一次连接的设备
     }
 }
 
@@ -958,6 +1046,12 @@ void GapCallback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t* param) {
         case ESP_BT_GAP_AUTH_CMPL_EVT:
             ESP_LOGI(TAG, "Auth cmpl: stat=%d name=%s", param->auth_cmpl.stat,
                      reinterpret_cast<const char*>(param->auth_cmpl.device_name));
+            // 配对完成即持久化设备名（断电/重启后网页仍显示、已配对列表不再显示"未知设备"）
+            if (param->auth_cmpl.stat == ESP_BT_STATUS_SUCCESS &&
+                param->auth_cmpl.device_name[0]) {
+                RememberPeerName(param->auth_cmpl.bda,
+                                 param->auth_cmpl.device_name);
+            }
             break;
         case ESP_BT_GAP_PIN_REQ_EVT: {
             esp_bt_pin_code_t pin = {0};
@@ -985,10 +1079,11 @@ void GapCallback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t* param) {
             if (param->read_rmt_name.stat == ESP_BT_STATUS_SUCCESS) {
                 char mac[18];
                 BdaToStr(param->read_rmt_name.bda, mac);
+                const char* rname =
+                    reinterpret_cast<const char*>(param->read_rmt_name.rmt_name);
+                RememberPeerName(param->read_rmt_name.bda, rname);
                 std::lock_guard<std::mutex> lock(s_info_mutex);
                 if (strcmp(mac, s_info.peer_mac) == 0) {
-                    const char* rname =
-                        reinterpret_cast<const char*>(param->read_rmt_name.rmt_name);
                     size_t n = strnlen(rname, sizeof(s_info.peer_name) - 1);
                     memcpy(s_info.peer_name, rname, n);
                     s_info.peer_name[n] = '\0';
@@ -1110,7 +1205,24 @@ void BtWorkerTask(void*) {
                 HandleDisconnect();
                 break;
             case EV_REMOVE_BOND:
-                if (s_stack_inited) esp_bt_gap_remove_bond_device(ev.bda);
+                if (s_stack_inited) {
+                    esp_bt_gap_remove_bond_device(ev.bda);
+                    // 同步清掉 NVS 里保存的名字（取消配对后不再出现在记忆里）
+                    {
+                        std::lock_guard<std::mutex> lock(s_dev_mutex);
+                        for (int i = 0; i < s_saved_count; ++i) {
+                            if (memcmp(s_saved_names[i].bda, ev.bda, 6) == 0) {
+                                if (i < s_saved_count - 1) {
+                                    memmove(&s_saved_names[i], &s_saved_names[i + 1],
+                                            sizeof(SavedName) * (s_saved_count - 1 - i));
+                                }
+                                --s_saved_count;
+                                break;
+                            }
+                        }
+                        SaveSavedNamesLocked();
+                    }
+                }
                 break;
             case EV_PROF_STATE:
                 HandleProfState(ev.arg);
@@ -1295,10 +1407,16 @@ void BtAudioStart() {
     bool expected = false;
     if (!s_started.compare_exchange_strong(expected, true)) return;
 
+    // 从 NVS 恢复已配对设备名与最近连接的设备（网页在蓝牙关闭/未连接时也显示）
+    LoadSavedNames();
     int saved = BtModeLoad();
     {
         std::lock_guard<std::mutex> lock(s_info_mutex);
         s_info.mode = saved;
+        if (s_last_mac[0]) {
+            snprintf(s_info.peer_mac, sizeof(s_info.peer_mac), "%s", s_last_mac);
+            snprintf(s_info.peer_name, sizeof(s_info.peer_name), "%s", s_last_name);
+        }
     }
 
     if (saved == 0) {

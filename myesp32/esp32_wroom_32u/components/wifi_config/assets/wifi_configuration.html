@@ -1501,7 +1501,7 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 </div>
 <div class="section" id="bt-source-section" style="display:none">
 <h4 data-lang="bt_scan_title">搜索音频设备</h4>
-<p class="config-note" data-lang="bt_scan_note">点击「开始搜索」扫描附近的蓝牙耳机/音箱，在列表里点「连接」配对并播放；也可直接连接下方已配对过的设备。</p>
+<p class="config-note" data-lang="bt_scan_note">点击「开始搜索」扫描附近的蓝牙耳机/音箱，在列表里点「连接」配对并播放。注意：配对成功过的耳机/音箱通常会退出可被发现状态，之后搜不到是正常现象——断开后直接在下方「已配对设备」列表点「连接」即可重连，无需搜索。</p>
 <div class="scan-controls">
 <button type="button" id="bt-scan-btn" onclick="btScanToggle()" data-lang="bt_scan_start">开始搜索</button>
 <button type="button" id="bt-disconnect-btn" onclick="btDisconnect()" data-lang="bt_disconnect">断开连接</button>
@@ -1991,7 +1991,7 @@ bt_mode_off_hint: 'Bluetooth is off.',
 bt_mode_starting_hint: 'Starting Bluetooth stack...',
 bt_mode_ready_hint: 'Bluetooth stack ready.',
 bt_scan_title: 'Search audio devices',
-bt_scan_note: 'Tap Start scan to find nearby Bluetooth speakers/headphones, then tap Connect to pair and play. You can also connect to paired devices below.',
+bt_scan_note: 'Tap Start scan to find nearby Bluetooth speakers/headphones, then tap Connect to pair and play. Note: devices already paired usually stop being discoverable, so they will not show up in scans any more. After disconnecting, just tap Connect in the Paired devices list below.',
 bt_scan_start: 'Start scan',
 bt_scan_stop: 'Stop scan',
 bt_scanning: 'Scanning nearby Bluetooth devices...',
@@ -2868,7 +2868,7 @@ bt_mode_off_hint: '蓝牙已关闭。',
 bt_mode_starting_hint: '正在启动蓝牙协议栈…',
 bt_mode_ready_hint: '蓝牙协议栈已就绪。',
 bt_scan_title: '搜索音频设备',
-bt_scan_note: '点击「开始搜索」扫描附近的蓝牙耳机/音箱，在列表里点「连接」配对并播放；也可直接连接下方已配对过的设备。',
+bt_scan_note: '点击「开始搜索」扫描附近的蓝牙耳机/音箱，在列表里点「连接」配对并播放。注意：配对成功过的耳机/音箱通常会退出可被发现状态，之后搜不到是正常现象——断开后直接在下方「已配对设备」列表点「连接」即可重连，无需搜索。',
 bt_scan_start: '开始搜索',
 bt_scan_stop: '停止搜索',
 bt_scanning: '正在搜索附近蓝牙设备…',
@@ -3309,6 +3309,8 @@ peer = (st.peer_name && st.peer_name.length) ? st.peer_name : (st.peer_mac || tr
 if (st.peer_name && st.peer_name.length && st.peer_mac && st.peer_mac.length) {
 peer += ' (' + st.peer_mac + ')';
 }
+} else if (st.peer_name && st.peer_name.length) {
+peer = st.peer_name + (st.peer_mac && st.peer_mac.length ? ' (' + st.peer_mac + ')' : '');
 } else if (mode !== 0) {
 peer = st.ready ? translate('bt_idle') : (st.stack ? translate('bt_starting') : translate('bt_stack_off'));
 }
