@@ -5575,22 +5575,37 @@ renderPodcastFavorites();
 document.getElementById('radio-search').addEventListener('input', () => searchDebounced(searchStations));
 document.getElementById('config-export').addEventListener('click', exportConfig);
 
-// 蓝牙发射增益滑条：拖动即时预览数值，停止 300ms 后 POST /bt/gain 保存（NVS）
+// 蓝牙发射增益滑条：拖动即时生效（同一时刻一个请求，后续值合并为最新值再发）
 (function () {
 const slider = document.getElementById('bt-gain');
 if (!slider) return;
 const num = document.getElementById('bt-gain-num');
-let t = null;
-slider.addEventListener('input', () => {
+let inFlight = false;
+let pending = null;
+async function flush() {
+if (inFlight) return;
+inFlight = true;
+while (pending !== null) {
+const v = pending;
+pending = null;
+try {
+await fetch('/bt/gain', {
+method: 'POST',
+headers: { 'Content-Type': 'application/json' },
+body: JSON.stringify({ value: v })
+});
+} catch (e) {}
+}
+inFlight = false;
+}
+function handle() {
 const v = parseInt(slider.value, 10);
 if (num) num.textContent = (v / 100).toFixed(2) + '×';
-clearTimeout(t);
-t = setTimeout(async () => {
-try {
-await fetch('/bt/gain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: v }) });
-} catch (e) {}
-}, 300);
-});
+pending = v;
+flush();
+}
+slider.addEventListener('input', handle);
+slider.addEventListener('change', handle);
 })();
 document.getElementById('config-import-btn').addEventListener('click', () => {
 const f = document.getElementById('config-import-file');
@@ -5643,7 +5658,7 @@ if (npVolPending !== null) npVolFlush();
 function sendNpVolume(value, persist) {
 npVolPending = { value: value, persist: (npVolPending && npVolPending.persist) || !!persist };
 if (npVolTimer !== null) return;
-npVolTimer = setTimeout(npVolFlush, persist ? 0 : 100);
+npVolTimer = setTimeout(npVolFlush, 0);   // 拖动即时生效，不再等 100ms 防抖
 }
 
 function applyNpVolumeText(value) {
