@@ -28,6 +28,11 @@ void AudioCodec::Start() {
     // I2S 通道只允许创建一个，重复 i2s_new_channel 会占不到通道直接 abort，
     // 必须幂等。
     if (tx_handle_) {
+        // 上一首结束 EnableOutput(false) 会 disable 通道，Start 再进来必须重新
+        // enable，否则 i2s_channel_write(portMAX_DELAY) 永久阻塞（无声+解码卡死）
+        if (i2s_channel_enable(tx_handle_) != ESP_OK) {
+            // 已在 RUNNING 态（如 main 启动时 Start 过）：正常，忽略
+        }
         output_enabled_ = true;
         return;
     }
@@ -58,6 +63,13 @@ void AudioCodec::Start() {
         },
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
+
+    // 【无声根治】IDF 5.x 新 I2S 驱动 init 后通道是 READY 态，必须 enable 才启动
+    // DMA；binary 信号量也只在 enable 时 give。漏了这步 i2s_channel_write
+    // (portMAX_DELAY) 会永久阻塞 → 解码生产者卡死（日志只有一条 AAC decode ok、
+    // 再不拉新分片）、扬声器彻底无声。参考工程 no_audio_codec.cc EnableOutput
+    // 同款做法（ESP_ERROR_CHECK(i2s_channel_enable(tx_handle_))）。
+    ESP_ERROR_CHECK(i2s_channel_enable(tx_handle_));
 
     output_enabled_ = true;
     ESP_LOGI(TAG, "Audio codec started: %dHz stereo, vol=%d%%",
@@ -103,6 +115,20 @@ void AudioCodec::SetOutputVolumeLive(int volume) {
 
 void AudioCodec::EnableOutput(bool enable) {
     if (enable == output_enabled_) return;
+    // 对齐参考工程 no_audio_codec.cc：enable/disable 也要启停 I2S DMA，
+    // 只翻标志位的话 disable 后再 enable，通道仍是 READY 态，write 永久阻塞无声
+    if (tx_handle_) {
+        std::lock_guard<std::mutex> lock(write_mutex_);
+        if (enable) {
+            if (i2s_channel_enable(tx_handle_) != ESP_OK) {
+                ESP_LOGW(TAG, "i2s_channel_enable failed (already running?)");
+            }
+        } else {
+            if (i2s_channel_disable(tx_handle_) != ESP_OK) {
+                ESP_LOGW(TAG, "i2s_channel_disable failed (not enabled?)");
+            }
+        }
+    }
     output_enabled_ = enable;
     ESP_LOGI(TAG, "Set output enable to %s", enable ? "true" : "false");
 }
