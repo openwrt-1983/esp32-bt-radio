@@ -152,27 +152,16 @@ void OledDisplay::SendCmd(uint8_t cmd, const uint8_t* param, size_t param_len) {
 
 void OledDisplay::Flush() {
     if (!panel_) return;
-    // 对齐 ehradio-cn（LVGL）的行为：内容没变就不往屏上写，避免高频整帧重写。
-    // 但每隔几次强制重发一帧（≈2.5s），万一总线上偶发误码弄脏显存也能自愈；
-    // 上一次传输失败后也强制重发。
+    // 对齐 ehradio-cn（LVGL）：内容不变绝不重写 GDDRAM。
+    // SSD1306 是保持型显示，不需要周期性刷新；反复整帧重写（尤其误码触发的
+    // 强制重发/失败重试）反而会造成肉眼可见的几~十几 Hz 闪烁。
     static uint8_t last[128 * 32 / 8];
-    static int skip_cnt = 0;
-    static int last_err_snapshot = 0;
     static bool first_flush = true;
-    bool force = first_flush || (skip_cnt >= 5) || (s_oled_tx_err != last_err_snapshot);
-    if (!force && memcmp(last, buffer_, sizeof(buffer_)) == 0) return;
+    if (!first_flush && memcmp(last, buffer_, sizeof(buffer_)) == 0) return;
     first_flush = false;
-    skip_cnt = 0;
-    last_err_snapshot = s_oled_tx_err;
 
     // 官方驱动按 y 窗口自动换算页区间并逐页下发（带页/列地址命令）
-    esp_err_t ret = esp_lcd_panel_draw_bitmap(panel_, 0, 0, 128, 32, buffer_);
-    if (ret != ESP_OK) {
-        // 误码帧：失败的那几页显存里就是乱码（雪花），立即重发一次整帧尽量自愈
-        vTaskDelay(pdMS_TO_TICKS(2));
-        OledTxDiag("flush-retry", esp_lcd_panel_draw_bitmap(panel_, 0, 0, 128, 32, buffer_));
-    }
-    OledTxDiag("flush", ret);
+    OledTxDiag("flush", esp_lcd_panel_draw_bitmap(panel_, 0, 0, 128, 32, buffer_));
     memcpy(last, buffer_, sizeof(buffer_));
 }
 
