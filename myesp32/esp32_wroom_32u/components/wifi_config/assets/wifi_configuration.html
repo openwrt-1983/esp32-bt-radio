@@ -4062,6 +4062,7 @@ const data = await resp.json();
 if (data && typeof data.value === 'number') screenOffMin = data.value;
 } catch (e) {}
 // 蓝牙段：模式 + 已记忆的蓝牙设备（MAC=名称）+ 最近连接的设备
+const EXPORT_BT_KEYS = false;   // 配对密钥导出暂关闭，需要时改 true 即可恢复
 let btMode = null;
 let btDevices = [];
 let btLastMac = '';
@@ -4078,8 +4079,10 @@ const dv = await fetch('/bt/devices', { cache: 'no-store' }).then(r => r.ok ? r.
 if (dv && Array.isArray(dv.bonded)) {
 btDevices = dv.bonded.filter(d => d && d.mac);
 }
+if (EXPORT_BT_KEYS) {
 const kd = await fetch('/bt/keys', { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
 if (kd && Array.isArray(kd.keys)) btKeys = kd.keys;
+}
 } catch (e) {}
 const btKeyMap = {};
 for (const k of btKeys) if (k && k.mac && k.key) btKeyMap[k.mac.toLowerCase()] = k;
@@ -4088,7 +4091,9 @@ const lines = [
 '# 导出时间：' + new Date().toLocaleString(),
 '# 格式：[段名] + 每行 字段=值；可直接编辑本文件，保存后在页面点「导入配置文件」恢复',
 '# [网络] 每行：SSID=密码（第 1 条为默认优先连接；开放网络密码留空）',
-'# [蓝牙] mode=0/1/2；last=最近连接的设备 MAC；device=MAC=名称；key=MAC=密钥:类型:PIN:SC[:COD]（配对密钥，导入后免重新配对；含密钥，请勿外传）',
+...(EXPORT_BT_KEYS
+? ['# [蓝牙] mode=0/1/2；last=最近连接的设备 MAC；device=MAC=名称；key=MAC=密钥:类型:PIN:SC[:COD]（配对密钥，导入后免重新配对；含密钥，请勿外传）']
+: ['# [蓝牙] mode=0/1/2；last=最近连接的设备 MAC；device=MAC=名称（每行一台，导入后自动回连）']),
 '# [音量] volume=0-100（只写数字，0 静音，100 最大，如 60）',
 '# [显示] brightness=0-255、flip180=0 或 1、led_brightness=0-255、wake_on_sleep=0 或 1、screen_off_min=1-30',
 '# [收藏]/[电台]/[播客] 每行：名称=URL',
@@ -4101,13 +4106,13 @@ const lines = [
 ...(btGain ? ['gain=' + btGain] : []),
 ...(btLastMac ? ['last=' + btLastMac] : []),
 ...btDevices.map(d => 'device=' + d.mac + '=' + (d.name || '')),
-...btDevices.map(d => {
+...(EXPORT_BT_KEYS ? btDevices.map(d => {
 const k = btKeyMap[(d.mac || '').toLowerCase()];
 if (!k) return '';
 let val = k.key + ':' + k.type + ':' + k.pin + ':' + k.sc;
 if (typeof k.cod === 'number') val += ':' + k.cod;
 return 'key=' + d.mac + '=' + val;
-}).filter(Boolean),
+}).filter(Boolean) : []),
 '',
 '[音量]',
 'volume=' + (document.getElementById('np-vol') ? document.getElementById('np-vol').value : '60'),
