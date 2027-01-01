@@ -24,6 +24,14 @@ AudioCodec::~AudioCodec() {
 }
 
 void AudioCodec::Start() {
+    // RadioPlayer::Run() 每次 Play 都会调用 Start()，main 启动时也已调过一次；
+    // I2S 通道只允许创建一个，重复 i2s_new_channel 会占不到通道直接 abort，
+    // 必须幂等。
+    if (tx_handle_) {
+        output_enabled_ = true;
+        return;
+    }
+
     nvs_handle_t nvs;
     if (nvs_open("storage", NVS_READONLY, &nvs) == ESP_OK) {
         int32_t vol = 0;
