@@ -898,16 +898,8 @@ void WifiConfigurationAp::Start()
 
 std::string WifiConfigurationAp::GetSsid()
 {
-    // Get MAC and use it to generate a unique SSID
-    uint8_t mac[6];
-#if CONFIG_IDF_TARGET_ESP32P4
-    esp_wifi_get_mac(WIFI_IF_AP, mac);
-#else
-    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP));
-#endif
-    char ssid[32];
-    snprintf(ssid, sizeof(ssid), "%s-%02X%02X", ssid_prefix_.c_str(), mac[4], mac[5]);
-    return std::string(ssid);
+    // 固定配网热点名称，不再拼 MAC 后缀
+    return ssid_prefix_;
 }
 
 std::string WifiConfigurationAp::GetWebServerUrl()

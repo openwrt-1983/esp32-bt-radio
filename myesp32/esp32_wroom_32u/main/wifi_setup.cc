@@ -22,7 +22,7 @@ void wifi_setup_set_connected_cb(std::function<void()> cb) {
 bool wifi_setup_connect() {
     auto& wm = WifiManager::GetInstance();
     WifiManagerConfig cfg;
-    cfg.ssid_prefix = "ESP32-BT-Radio";
+    cfg.ssid_prefix = "esp32-bt-radio";
     cfg.language = "zh-CN";
     cfg.station_hostname = "esp32-bt-radio";
     // 高级选项（屏幕/麦克风/音量等）已裁剪，不设置 advanced_groups
