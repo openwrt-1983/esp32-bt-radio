@@ -1615,28 +1615,33 @@ int BuildBondKeysJson(char* buf, int cap) {
     };
     BondKey keys[16];
     int n = 0;
-    btc_config_lock();
-    for (const btc_config_section_iter_t* it = btc_config_section_begin();
-         it != btc_config_section_end() && n < 16;
-         it = btc_config_section_next(it)) {
-        const char* sec = btc_config_section_name(it);
-        if (!sec || !StrToBda(sec, keys[n].bda)) continue;  // 只处理 MAC section
-        size_t len = sizeof(keys[n].link_key);
-        int type = 0, pin = 0, cod = 0;
-        uint8_t sc = 0;
-        size_t sc_len = 1;
-        if (!btc_config_get_bin(sec, "LinkKey", keys[n].link_key, &len) || len != 16) continue;
-        if (!btc_config_get_int(sec, "LinkKeyType", &type)) continue;
-        btc_config_get_int(sec, "PinLength", &pin);
-        btc_config_get_bin(sec, "SCSupport", &sc, &sc_len);
-        keys[n].has_cod = btc_config_get_int(sec, "DevClass", &cod);
-        keys[n].type = type;
-        keys[n].pin = pin;
-        keys[n].sc = sc;
-        keys[n].cod = cod;
-        n++;
+    // mode=0（蓝牙 idle）时已 esp_bt_mem_release，Bluedroid 未 init，btc_config 内部
+    // osi_mutex 尚未创建，直接 btc_config_lock 会 xQueueSemaphoreTake 野指针 LoadProhibited
+    // 崩溃；此时无 bond 可读，返回空 keys 即可。
+    if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED) {
+        btc_config_lock();
+        for (const btc_config_section_iter_t* it = btc_config_section_begin();
+             it != btc_config_section_end() && n < 16;
+             it = btc_config_section_next(it)) {
+            const char* sec = btc_config_section_name(it);
+            if (!sec || !StrToBda(sec, keys[n].bda)) continue;  // 只处理 MAC section
+            size_t len = sizeof(keys[n].link_key);
+            int type = 0, pin = 0, cod = 0;
+            uint8_t sc = 0;
+            size_t sc_len = 1;
+            if (!btc_config_get_bin(sec, "LinkKey", keys[n].link_key, &len) || len != 16) continue;
+            if (!btc_config_get_int(sec, "LinkKeyType", &type)) continue;
+            btc_config_get_int(sec, "PinLength", &pin);
+            btc_config_get_bin(sec, "SCSupport", &sc, &sc_len);
+            keys[n].has_cod = btc_config_get_int(sec, "DevClass", &cod);
+            keys[n].type = type;
+            keys[n].pin = pin;
+            keys[n].sc = sc;
+            keys[n].cod = cod;
+            n++;
+        }
+        btc_config_unlock();
     }
-    btc_config_unlock();
     JBuf j{buf, cap, 0};
     j.add("{\"keys\":[");
     static const char* kH = "0123456789abcdef";
@@ -1730,8 +1735,11 @@ extern "C" int bt_audio_import_config(const char* json) {
         rc = 0;
     }
     // keys：恢复配对密钥（LinkKey 等）到 Bluedroid bond NVS，导入末尾重启后协议栈自动加载
+    // 同上：mode=0 蓝牙 idle 时不可调 btc_config_*（互斥锁未初始化会崩溃），
+    // 此时跳过 bond 写回，其余 NVS 字段（模式/设备/增益）照常导入。
     cJSON* keys = cJSON_GetObjectItemCaseSensitive(root, "keys");
-    if (cJSON_IsArray(keys)) {
+    if (cJSON_IsArray(keys) &&
+        esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED) {
         btc_config_lock();
         cJSON* k = nullptr;
         cJSON_ArrayForEach(k, keys) {
