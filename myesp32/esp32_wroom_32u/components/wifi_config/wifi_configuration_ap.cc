@@ -880,6 +880,7 @@ void WifiConfigurationAp::Start()
 {
     // 【xg8】进入配网 AP 前先停掉旧 HTTP 服务（可能是 STA 模式遗留），
     // 等 StartAccessPoint() 建好 AP netif 后再重新 StartWebServer()。
+    // LWIP_MAX_SOCKETS=10，httpd 内部占 3 个，给网页留 7 个（之前 8 会 httpd_start 失败）。
     StopPortal();
     RegisterEventHandlers();
 
@@ -888,7 +889,7 @@ void WifiConfigurationAp::Start()
     // 【xg11】配网 AP 模式：笔记本连上后会同时发 Windows NCSI 探测 + 浏览器 6 路并发请求，
     // 4 个会话槽不够 → 触发 LRU 强关在途连接/SYN 排队，表现为“连上后很久才打开页面”。
     // 提高到 8（httpd 另占 3 个内部 socket + DNS 1 个 = 12 <= LWIP_MAX_SOCKETS 14）。
-    StartWebServer(8);
+    StartWebServer(7);
 
     // 不再在后台定时扫描（原实现每 10 秒一次 esp_wifi_scan_start）：
     // APSTA 模式下扫描会让 AP 短暂离开信道、beacon 中断，手机能扛住，
@@ -1018,7 +1019,7 @@ void WifiConfigurationAp::StartWebServer(uint8_t max_open_sockets)
     // 短连接会抢占单核、把电台拉流挤断（esp-tls select() timeout / open=28674 /
     // Segment stalled）。降到 +3，低于电台全部任务，让电台优先，Web 仍可正常响应。
     config.task_priority = tskIDLE_PRIORITY + 3;
-    // 配网 AP 模式（max_open_sockets=8）保留 15s 兼容 5G 慢连接；STA 门户（4 槽）
+    // 配网 AP 模式（max_open_sockets=7）保留 15s 兼容 5G 慢连接；STA 门户（4 槽）
     // 设备已联网，缩短到 5s 让刷新中断的半开连接尽快释放 httpd 槽与 lwIP socket，
     // 避免逼近 CONFIG_LWIP_MAX_SOCKETS=14 挤掉电台 esp_http_client 建连。
     config.recv_wait_timeout = (max_open_sockets > 4) ? 15 : 5;
