@@ -954,6 +954,9 @@ void RadioPlayer::Run(unsigned generation, const std::string& name, std::string 
     switch (fmt) {
         case Format::M3U8:
             s_last_codec_kind.store(2);  // HLS 分片为 AAC
+            // 【xg122】趁进电台、蓝牙尚未连接、堆仍连续时预开并常驻 ~20.7KB Helix AAC 解码器；
+            // 蓝牙 A2DP 发射一旦连上会吃掉 ~47KB 并把 largest 压到 8~9KB，之后再开必失败。
+            M3u8Player::PrimeAacDecoder();
             M3u8Player::Run(url, output, generation);
             ok = true;
             break;
