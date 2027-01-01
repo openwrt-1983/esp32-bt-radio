@@ -86,7 +86,7 @@ bool OledDisplay::Init() {
     esp_lcd_panel_ssd1306_config_t ssd1306_cfg = { .height = 32, .contrast = 128 };
     panel_cfg.vendor_config = &ssd1306_cfg;
     if (esp_lcd_new_panel_ssd1306(panel_io_, &panel_cfg, &panel_) != ESP_OK) {
-        esp_lcd_del_panel_io(panel_io_);
+        esp_lcd_panel_io_del(panel_io_);
         i2c_del_master_bus(bus_handle);
         panel_io_ = nullptr;
         return false;
@@ -94,8 +94,8 @@ bool OledDisplay::Init() {
     if (esp_lcd_panel_reset(panel_) != ESP_OK ||
         esp_lcd_panel_init(panel_) != ESP_OK) {
         ESP_LOGE(TAG, "SSD1306 panel init failed");
-        esp_lcd_del_panel(panel_);
-        esp_lcd_del_panel_io(panel_io_);
+        esp_lcd_panel_del(panel_);
+        esp_lcd_panel_io_del(panel_io_);
         i2c_del_master_bus(bus_handle);
         panel_ = nullptr;
         panel_io_ = nullptr;

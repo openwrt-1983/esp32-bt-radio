@@ -1126,7 +1126,7 @@ void GapCallback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t* param) {
             if (param->auth_cmpl.stat == ESP_BT_STATUS_SUCCESS &&
                 param->auth_cmpl.device_name[0]) {
                 RememberPeerName(param->auth_cmpl.bda,
-                                 param->auth_cmpl.device_name);
+                                 reinterpret_cast<const char*>(param->auth_cmpl.device_name));
             }
             break;
         case ESP_BT_GAP_PIN_REQ_EVT: {
