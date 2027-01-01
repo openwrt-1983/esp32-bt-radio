@@ -181,8 +181,8 @@ static int ui_load_int(const char* key, int def) {
     return static_cast<int>(v);
 }
 
-// 板载蓝灯（GPIO2，LEDC PWM 调光；默认最亮 255）
-static int s_led_brightness = 255;
+// 板载蓝灯（GPIO2，LEDC PWM 调光；默认一半亮度 128，避免刺眼）
+static int s_led_brightness = 128;
 static std::atomic<bool> s_led_on{false};   // 当前闪烁相位是否点亮，由 led_task 维护
 static constexpr uint32_t kLedDutyMax = (1u << 13) - 1;  // 13-bit 满占空比
 
@@ -262,7 +262,7 @@ static void led_init() {
     ch.flags.output_invert = 1;
     ESP_ERROR_CHECK(ledc_channel_config(&ch));
 
-    s_led_brightness = ui_load_int("led_bright", 255);
+    s_led_brightness = ui_load_int("led_bright", 128);
     s_last_activity_tick = xTaskGetTickCount();
     led_write(false);   // 初始灭，由 led_task 按网络/播放状态点亮
     xTaskCreate(led_task, "led_blink", 2048, nullptr, 2, nullptr);
