@@ -9,6 +9,28 @@
 
 #define TAG "OLED"
 
+// I2C 误码统计：烧录后看日志里 OLED 报了多少次传输错误。
+// 若错误数持续增长 → I2C 链路误码（硬件：上拉/杜邦线/供电/干扰），
+// 若错误数恒为 0 但屏仍雪花 → 另找原因，不用再怀疑接线。
+static int s_oled_tx_ok = 0;
+static int s_oled_tx_err = 0;
+
+static void OledTxDiag(const char* what, esp_err_t ret) {
+    if (ret == ESP_OK) { s_oled_tx_ok++; return; }
+    s_oled_tx_err++;
+    // 每 10 次错误或前 3 次，打一条带累计数的日志
+    if (s_oled_tx_err <= 3 || s_oled_tx_err % 10 == 0)
+        ESP_LOGE(TAG, "%s tx FAILED err=%d(ret=0x%x) ok=%d", what, s_oled_tx_err, ret, s_oled_tx_ok);
+}
+
+// 每 60 秒报告一次累计统计（无错时也报，证明链路干净）；任务在 Init 成功后创建
+static void OledStatsTask(void*) {
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(60000));
+        ESP_LOGI(TAG, "I2C stats: ok=%d err=%d", s_oled_tx_ok, s_oled_tx_err);
+    }
+}
+
 #define I2C_SDA  GPIO_NUM_13
 #define I2C_SCL  GPIO_NUM_14
 #define I2C_ADDR 0x3C
@@ -61,6 +83,10 @@ bool OledDisplay::Init() {
     bus_cfg.flags.enable_internal_pullup = 1;
     i2c_master_bus_handle_t bus_handle;
     if (i2c_new_master_bus(&bus_cfg, &bus_handle) != ESP_OK) return false;
+
+    // 确认总线上 0x3C 真的在应答（不在 = 接线/地址问题，直接打日志）
+    esp_err_t probe = i2c_master_probe(bus_handle, I2C_ADDR, 200);
+    ESP_LOGI(TAG, "probe 0x%02X: %s", I2C_ADDR, probe == ESP_OK ? "ACK" : "NO ACK");
 
     // panel IO：与上游 InitializeSsd1306Display() 一致（dc_bit_offset=6）。
     // 速率 400k→200k：内部弱上拉(~45kΩ)+杜邦线电容下，400kHz 边沿变缓易误码，
@@ -116,18 +142,25 @@ bool OledDisplay::Init() {
         }
     }
     ESP_LOGI(TAG, "SSD1306 128x32 init OK (esp_lcd)");
+    xTaskCreate(OledStatsTask, "oled_stats", 2048, nullptr, 1, nullptr);
     return true;
 }
 
 void OledDisplay::SendCmd(uint8_t cmd, const uint8_t* param, size_t param_len) {
     if (!panel_io_) return;
-    esp_lcd_panel_io_tx_param(panel_io_, cmd, param, param_len);
+    OledTxDiag("cmd", esp_lcd_panel_io_tx_param(panel_io_, cmd, param, param_len));
 }
 
 void OledDisplay::Flush() {
     if (!panel_) return;
     // 官方驱动按 y 窗口自动换算页区间并逐页下发（带页/列地址命令）
-    esp_lcd_panel_draw_bitmap(panel_, 0, 0, 128, 32, buffer_);
+    esp_err_t ret = esp_lcd_panel_draw_bitmap(panel_, 0, 0, 128, 32, buffer_);
+    if (ret != ESP_OK) {
+        // 误码帧：失败的那几页显存里就是乱码（雪花），立即重发一次整帧尽量自愈
+        vTaskDelay(pdMS_TO_TICKS(2));
+        OledTxDiag("flush-retry", esp_lcd_panel_draw_bitmap(panel_, 0, 0, 128, 32, buffer_));
+    }
+    OledTxDiag("flush", ret);
 }
 
 void OledDisplay::DrawChar(int x, int y, char ch, bool invert) {
