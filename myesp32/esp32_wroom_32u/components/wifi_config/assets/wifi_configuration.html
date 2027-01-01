@@ -4127,7 +4127,8 @@ return 'key=' + d.mac + '=' + val;
 ...radioStations.map(s => s.name + '=' + s.url),
 '',
 '[播客]',
-...podcastStations.map(s => s.name + '=' + s.url)
+...podcastStations.map(s => s.name + '=' + s.url),
+'', '', '', ''   // 文件末尾多留几行空行，方便编辑时追加
 ];
 const text = lines.join('\n');
 preview.textContent = text;
