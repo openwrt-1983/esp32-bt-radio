@@ -163,6 +163,10 @@ int s_media_state = 0;   // 0 idle, 1 checking src ready, 2 starting, 3 started
 bool s_connected = false;
 bool s_audio_started = false;
 uint8_t s_peer_bda[6] = {};
+bool s_disc_running = false;      // GAP inquiry 是否在跑（GAP 回调更新）
+bool s_connecting = false;        // A2DP 连接已下发、未收到结果
+uint8_t s_pending_bda[6] = {};    // 等发现停止后再连的目标
+bool s_pending_connect = false;
 
 // ---------------------------------------------------------------- 音频缓冲
 int16_t* s_sink_ring = nullptr;
@@ -805,6 +809,8 @@ void HandleProfState(uint8_t arg) {
 void HandleConnState(uint8_t state, const uint8_t* bda) {
     if (state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
         s_connected = true;
+        s_connecting = false;
+        s_pending_connect = false;
         memcpy(s_peer_bda, bda, 6);
         s_media_state = 0;
         s_audio_started = false;
@@ -820,6 +826,7 @@ void HandleConnState(uint8_t state, const uint8_t* bda) {
         ESP_LOGI(TAG, "A2DP connected");
     } else if (state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
         s_connected = false;
+        s_connecting = false;
         s_audio_started = false;
         s_media_state = 0;
         if (s_cur_role == ROLE_SINK) SinkRingClear();
@@ -935,11 +942,17 @@ void GapCallback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t* param) {
         }
         case ESP_BT_GAP_DISC_STATE_CHANGED_EVT: {
             const bool scanning = (param->disc_st_chg.state == ESP_BT_GAP_DISCOVERY_STARTED);
+            s_disc_running = scanning;
             {
                 std::lock_guard<std::mutex> lock(s_info_mutex);
                 s_info.scanning = scanning;
             }
             ESP_LOGI(TAG, "Discovery %s", scanning ? "started" : "stopped");
+            // 扫描真正停下来了，把之前被搁置的连接请求补上（BTC 上下文，经队列转 worker）
+            if (!scanning && s_pending_connect) {
+                s_pending_connect = false;
+                PostEvent(EV_CONNECT, 0, 0, s_pending_bda);
+            }
             break;
         }
         case ESP_BT_GAP_AUTH_CMPL_EVT:
@@ -1039,16 +1052,36 @@ void HandleScanStart() {
     }
     ClearDevices();
     esp_err_t err = esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, 12, 0);
+    if (err == ESP_OK) s_disc_running = true;
     ESP_LOGI(TAG, "Start discovery: %s", esp_err_to_name(err));
 }
 
 void HandleConnect(const uint8_t* bda) {
     if (s_role_state != RS_READY || s_cur_role != ROLE_SOURCE) return;
-    if (s_connected) return;
-    esp_bt_gap_cancel_discovery();
+    if (s_connected || s_connecting) return;
+    // inquiry 没真正停下来就 esp_a2d_source_connect 会内部失败（cancel 是异步的），
+    // 之前点一下没反应、要多点几次就是这个原因。先记下目标，等 DISC stopped 事件再连。
+    if (s_disc_running) {
+        memcpy(s_pending_bda, bda, 6);
+        s_pending_connect = true;
+        esp_bt_gap_cancel_discovery();
+        ESP_LOGI(TAG, "Connect deferred until discovery stops");
+        return;
+    }
     memcpy(s_peer_bda, bda, 6);
-    esp_err_t err = esp_a2d_source_connect(s_peer_bda);
-    ESP_LOGI(TAG, "A2DP source connect: %s", esp_err_to_name(err));
+    esp_err_t err = ESP_FAIL;
+    for (int attempt = 1; attempt <= 3; ++attempt) {
+        err = esp_a2d_source_connect(s_peer_bda);
+        if (err == ESP_OK) break;
+        ESP_LOGW(TAG, "A2DP source connect attempt %d: %s", attempt, esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+    if (err == ESP_OK) {
+        s_connecting = true;
+        ESP_LOGI(TAG, "A2DP source connect sent");
+    } else {
+        SetError("a2dp connect failed");
+    }
 }
 
 void HandleDisconnect() {
