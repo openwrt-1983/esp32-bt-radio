@@ -217,7 +217,10 @@ static void led_task(void* arg) {
     TickType_t phase_start_tick = 0;   // 当前相位起点（绝对 tick），避免累加步长被抢占漂移
     while (true) {
         bool online = WifiManager::GetInstance().IsConnected();
-        int mode = !online ? 0 : (playing ? 2 : 1);
+        // 播放态优先于联网态：网络电台播放中 WiFi 假连接瞬时重连(force_reconnect_if_stalled)
+        // 会让 IsConnected() 短暂变 false，若先判 !online 就会从 500ms 档掉到 3s/3s 档，
+        // 实测表现为「播放时指示灯不是 500ms」。playing 为真时恒定 500ms/500ms。
+        int mode = playing ? 2 : (!online ? 0 : 1);
         uint32_t period_ms = (mode == 0) ? 6000 : (mode == 1) ? 2000 : 1000;
         uint32_t on_ms     = (mode == 0) ? 3000 : (mode == 1) ? 1000 : 500;
         if (mode != last_mode) {
@@ -265,7 +268,7 @@ static void led_init() {
     s_led_brightness = ui_load_int("led_bright", 30);
     s_last_activity_tick = xTaskGetTickCount();
     led_write(false);   // 初始灭，由 led_task 按网络/播放状态点亮
-    xTaskCreate(led_task, "led_blink", 2048, nullptr, 2, nullptr);
+    xTaskCreate(led_task, "led_blink", 2048, nullptr, 4, nullptr);
     ESP_LOGI(TAG, "LED init: GPIO2 PWM brightness=%d (3s/1s/500ms blink)", s_led_brightness);
 }
 
