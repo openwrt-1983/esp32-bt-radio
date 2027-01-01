@@ -126,6 +126,15 @@ patch_btc_source_queue() {
             sed -i 's/\(#define MAX_OUTPUT_A2DP_SRC_FRAME_QUEUE_SZ[[:space:]]*\)(27)/\1(6)/' "$f"
             info "补丁: $(basename "$f") A2DP TX 队列 27 -> 6（省约 86KB 峰值堆）"
         fi
+        # 每帧 SBC 缓冲 osi_malloc(4112) 在 WiFi 拉流 + 网页门户并存时，堆碎片使
+        # largest_block 常掉到 1344~3712 < 4112，导致 prep_sbc_2_send no buffer 刷屏。
+        # BTC_MEDIA_AA_BUF_SIZE 4112->1040：MTU 上限 = 1040 - SBC_OFFSET(24) - BT_HDR(8)
+        # = 1008，仍 > 典型 SBC 帧(200~350B) 与耳机 peer MTU(常≤1000)，每包可放 2~3 帧；
+        # 既绕开碎片（1040 < 最小 largest_block），又把 6 包峰值从 24KB 降到 6KB。
+        if grep -q "BTC_MEDIA_AA_BUF_SIZE[[:space:]]*(4096+16)" "$f"; then
+            sed -i 's/\(#define BTC_MEDIA_AA_BUF_SIZE[[:space:]]*\)(4096+16)/\1(1024+16)/' "$f"
+            info "补丁: $(basename "$f") BTC_MEDIA_AA_BUF_SIZE 4112 -> 1040（治 SBC malloc 4112 碎片失败）"
+        fi
     done
 }
 patch_btc_source_queue
