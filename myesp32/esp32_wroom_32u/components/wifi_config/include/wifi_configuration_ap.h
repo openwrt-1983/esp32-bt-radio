@@ -82,25 +82,11 @@ public:
                                              std::function<int()> getter);
 
     /**
-     * Register callbacks to read/apply the microphone input gain (x10, e.g.
-     * 20 = 2.0x) for the Web debug tab. Registered by the board.
-     */
-    static void SetMicGainCallbacks(std::function<void(int)> setter,
-                                    std::function<int()> getter);
-
-    /**
      * Register callbacks to read/apply the 180-degree display flip (0/1) for
      * the Web debug tab. Registered by the board.
      */
     static void SetScreenFlipCallbacks(std::function<void(int)> setter,
                                        std::function<int()> getter);
-
-    /**
-     * Register callbacks to read/apply "keep wake word after screen off"
-     * (0/1) for the Web debug tab. Registered by the board.
-     */
-    static void SetWakeOnSleepCallbacks(std::function<void(int)> setter,
-                                         std::function<int()> getter);
 
     /**
      * Register callbacks to read/apply the Hermite cubic resampler switch
@@ -204,12 +190,8 @@ private:
     static std::function<bool(std::string&)> screen_capture_callback_;
     static std::function<void(int)> screen_brightness_setter_;
     static std::function<int()> screen_brightness_getter_;
-    static std::function<void(int)> mic_gain_setter_;
-    static std::function<int()> mic_gain_getter_;
     static std::function<void(int)> screen_flip_setter_;
     static std::function<int()> screen_flip_getter_;
-    static std::function<void(int)> wake_on_sleep_setter_;
-    static std::function<int()> wake_on_sleep_getter_;
     static std::function<void(int)> audio_resample_setter_;
     static std::function<int()> audio_resample_getter_;
     static std::function<void(int)> heap_trace_setter_;

@@ -448,12 +448,8 @@ std::function<void(const std::string&)> WifiConfigurationAp::radio_control_callb
 std::function<bool(std::string&)> WifiConfigurationAp::screen_capture_callback_ = nullptr;
 std::function<void(int)> WifiConfigurationAp::screen_brightness_setter_ = nullptr;
 std::function<int()> WifiConfigurationAp::screen_brightness_getter_ = nullptr;
-std::function<void(int)> WifiConfigurationAp::mic_gain_setter_ = nullptr;
-std::function<int()> WifiConfigurationAp::mic_gain_getter_ = nullptr;
 std::function<void(int)> WifiConfigurationAp::screen_flip_setter_ = nullptr;
 std::function<int()> WifiConfigurationAp::screen_flip_getter_ = nullptr;
-std::function<void(int)> WifiConfigurationAp::wake_on_sleep_setter_ = nullptr;
-std::function<int()> WifiConfigurationAp::wake_on_sleep_getter_ = nullptr;
 std::function<void(int)> WifiConfigurationAp::audio_resample_setter_ = nullptr;
 std::function<int()> WifiConfigurationAp::audio_resample_getter_ = nullptr;
 std::function<void(int)> WifiConfigurationAp::heap_trace_setter_ = nullptr;
@@ -688,12 +684,6 @@ void WifiConfigurationAp::SetScreenBrightnessCallbacks(std::function<void(int)> 
     screen_brightness_getter_ = std::move(getter);
 }
 
-void WifiConfigurationAp::SetWakeOnSleepCallbacks(std::function<void(int)> setter,
-                                               std::function<int()> getter) {
-    wake_on_sleep_setter_ = std::move(setter);
-    wake_on_sleep_getter_ = std::move(getter);
-}
-
 void WifiConfigurationAp::SetAudioResampleCallbacks(std::function<void(int)> setter,
                                               std::function<int()> getter) {
     audio_resample_setter_ = std::move(setter);
@@ -713,13 +703,6 @@ void WifiConfigurationAp::SetScreenOffMinutesCallbacks(std::function<void(int)> 
 {
     screen_off_min_setter_ = std::move(setter);
     screen_off_min_getter_ = std::move(getter);
-}
-
-void WifiConfigurationAp::SetMicGainCallbacks(std::function<void(int)> setter,
-                                              std::function<int()> getter)
-{
-    mic_gain_setter_ = std::move(setter);
-    mic_gain_getter_ = std::move(getter);
 }
 
 void WifiConfigurationAp::SetScreenFlipCallbacks(std::function<void(int)> setter,
@@ -2122,71 +2105,6 @@ setInterval(pull, 1500);
     };
     ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &volume_set));
 
-    // GET /mic/gain -> microphone input gain x10 (10..20 => 1.0x..2.0x, default 10)
-    const httpd_uri_t mic_gain_get = {
-        .uri = "/mic/gain", .method = HTTP_GET,
-        .handler = [](httpd_req_t* req) -> esp_err_t {
-            int value = mic_gain_getter_ ? mic_gain_getter_() : 20;
-            char buf[64];
-            snprintf(buf, sizeof(buf), "{\"value\":%d,\"min\":%d,\"max\":%d}", value, 10, 20);
-            httpd_resp_set_type(req, "application/json");
-            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-            httpd_resp_set_hdr(req, "Connection", "close");
-            return httpd_resp_sendstr(req, buf);
-        },
-        .user_ctx = nullptr,
-    };
-    ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &mic_gain_get));
-
-    // POST /mic/gain  Body: {"value": 10..20} (x10) -> apply live + persist.
-    const httpd_uri_t mic_gain_set = {
-        .uri = "/mic/gain", .method = HTTP_POST,
-        .handler = [](httpd_req_t* req) -> esp_err_t {
-            if (req->content_len == 0 || req->content_len > 128) {
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid body size");
-                return ESP_FAIL;
-            }
-            char buf[160] = {};
-            int ret = httpd_req_recv(req, buf, req->content_len);
-            if (ret <= 0) {
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to receive request");
-                return ESP_FAIL;
-            }
-            buf[ret] = '\0';
-            cJSON* json = cJSON_Parse(buf);
-            cJSON* item = json ? cJSON_GetObjectItemCaseSensitive(json, "value") : nullptr;
-            if (!json || !cJSON_IsNumber(item)) {
-                if (json) cJSON_Delete(json);
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid value");
-                return ESP_FAIL;
-            }
-            int value = item->valueint;
-            bool persist = true;
-            cJSON* persist_item = cJSON_GetObjectItemCaseSensitive(json, "persist");
-            if (cJSON_IsBool(persist_item)) {
-                persist = cJSON_IsTrue(persist_item);
-            } else if (cJSON_IsNumber(persist_item)) {
-                persist = persist_item->valueint != 0;
-            }
-            cJSON_Delete(json);
-            if (value < 10) value = 10;
-            if (value > 20) value = 20;
-            if (mic_gain_setter_) {
-                persist_requested_ = persist;
-                mic_gain_setter_(value);
-                persist_requested_ = true;
-            }
-            char out[64];
-            snprintf(out, sizeof(out), "{\"success\":true,\"value\":%d}", value);
-            httpd_resp_set_type(req, "application/json");
-            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-            httpd_resp_set_hdr(req, "Connection", "close");
-            return httpd_resp_sendstr(req, out);
-        },
-        .user_ctx = nullptr,
-    };
-    ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &mic_gain_set));
-
     // GET /screen/flip -> display 180-degree flip state (0/1)
     const httpd_uri_t screen_flip_get = {
         .uri = "/screen/flip", .method = HTTP_GET,
@@ -2240,60 +2158,6 @@ setInterval(pull, 1500);
         .user_ctx = nullptr,
     };
     ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &screen_flip_set));
-
-    // GET /screen/wake_on_sleep -> 0/1：熄屏/休眠后是否仍保持语音唤醒
-    const httpd_uri_t wake_on_sleep_get = {
-        .uri = "/screen/wake_on_sleep", .method = HTTP_GET,
-        .handler = [](httpd_req_t* req) -> esp_err_t {
-            int value = wake_on_sleep_getter_ ? (wake_on_sleep_getter_() ? 1 : 0) : 1;
-            char buf[64];
-            snprintf(buf, sizeof(buf), "{\"value\":%d,\"min\":0,\"max\":1}", value);
-            httpd_resp_set_type(req, "application/json");
-            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-            httpd_resp_set_hdr(req, "Connection", "close");
-            return httpd_resp_sendstr(req, buf);
-        },
-        .user_ctx = nullptr,
-    };
-    ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &wake_on_sleep_get));
-
-    // POST /screen/wake_on_sleep  Body: {"value": 0|1} -> apply live + persist.
-    const httpd_uri_t wake_on_sleep_set = {
-        .uri = "/screen/wake_on_sleep", .method = HTTP_POST,
-        .handler = [](httpd_req_t* req) -> esp_err_t {
-            if (req->content_len == 0 || req->content_len > 128) {
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid body size");
-                return ESP_FAIL;
-            }
-            char buf[160] = {};
-            int ret = httpd_req_recv(req, buf, req->content_len);
-            if (ret <= 0) {
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to receive request");
-                return ESP_FAIL;
-            }
-            buf[ret] = '\0';
-            cJSON* json = cJSON_Parse(buf);
-            cJSON* item = json ? cJSON_GetObjectItemCaseSensitive(json, "value") : nullptr;
-            if (!json || !cJSON_IsNumber(item)) {
-                if (json) cJSON_Delete(json);
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid value");
-                return ESP_FAIL;
-            }
-            int value = item->valueint ? 1 : 0;
-            cJSON_Delete(json);
-            if (wake_on_sleep_setter_) {
-                wake_on_sleep_setter_(value);
-            }
-            char out[64];
-            snprintf(out, sizeof(out), "{\"success\":true,\"value\":%d}", value);
-            httpd_resp_set_type(req, "application/json");
-            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-            httpd_resp_set_hdr(req, "Connection", "close");
-            return httpd_resp_sendstr(req, out);
-        },
-        .user_ctx = nullptr,
-    };
-    ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &wake_on_sleep_set));
 
     // GET /audio/resample_hermite -> 0/1：三次插值重采样开关（默认关，重启生效）
     const httpd_uri_t resample_hermite_get = {
