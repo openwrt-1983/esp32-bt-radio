@@ -141,6 +141,98 @@ patch_btc_source_queue() {
 }
 patch_btc_source_queue
 
+# 真正的内部堆优化：A2DP Source SBC 帧静态池。
+# 之前不断缩小 BTC_MEDIA_AA_BUF_SIZE(4112->1040->528) 只是「躲碎片」：
+# btc_media_aa_prep_sbc_2_send 每 20ms osi_malloc(528)/osi_free 一次，与电台拉流/
+# 网页/解码器的变长分配交错，在无 PSRAM 的 ESP32 上把 TLSF 堆切成碎片，
+# largest_block 掉破 528 就报 "no buffer TxCnt 1" 卡顿。
+# 这里在蓝牙分配收敛点 allocator.c 给 528B 建 BSS 静态池（12 槽 > TX 队列 6 +
+# 在途 2）：蓝牙发射路径零动态堆分配、零碎片、不依赖堆碎片窗口。
+# 槽大小必须与 btc_a2dp_source.c 的 BTC_MEDIA_AA_BUF_SIZE(512+16=528) 一致。
+# 幂等：检测到 OSI_A2DP_SBC_POOL_BLK 即跳过。
+patch_bt_osi_sbc_pool() {
+    local rel="components/bt/common/osi/allocator.c"
+    local f="$IDF_PATH/$rel"
+    [[ -f "$f" ]] || { warn "未找到 $f，跳过 SBC 静态池补丁"; return; }
+    if grep -q "OSI_A2DP_SBC_POOL_BLK" "$f"; then
+        return 0
+    fi
+    python3 - "$f" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+
+pool = r'''
+/* === A2DP Source SBC 帧静态池（esp32-bt-radio 内部堆优化） ===
+ * 蓝牙发射每 20ms osi_malloc(528)/osi_free，与电台拉流/网页/解码器变长分配
+ * 交错把无 PSRAM 的 TLSF 堆切碎，导致 largest_block 掉破 528 报 no buffer。
+ * 把该固定尺寸收敛到静态池：发射路径零动态堆分配、零碎片、零 malloc 失败。
+ * 12 槽 > TX 队列 6 + bta_av/avdt 在途 2，留足余量；池空时回退动态堆。
+ * 大小须与 BTC_MEDIA_AA_BUF_SIZE(512+16=528) 一致。
+ */
+#include <stdint.h>
+#define OSI_A2DP_SBC_POOL_BLK  528
+#define OSI_A2DP_SBC_POOL_N    12
+static uint8_t s_a2dp_sbc_pool[OSI_A2DP_SBC_POOL_N][OSI_A2DP_SBC_POOL_BLK]
+    __attribute__((aligned(8)));
+static uint32_t s_a2dp_sbc_pool_mask;
+
+static void *osi_a2dp_sbc_pool_alloc(void)
+{
+    for (int i = 0; i < OSI_A2DP_SBC_POOL_N; ++i) {
+        if (!(s_a2dp_sbc_pool_mask & (1u << i))) {
+            s_a2dp_sbc_pool_mask |= (1u << i);
+            return s_a2dp_sbc_pool[i];
+        }
+    }
+    return NULL;
+}
+
+static void osi_a2dp_sbc_pool_free(void *p)
+{
+    uintptr_t addr = (uintptr_t)p;
+    uintptr_t base = (uintptr_t)s_a2dp_sbc_pool;
+    if (addr >= base && addr < base + sizeof(s_a2dp_sbc_pool)) {
+        int idx = (int)((addr - base) / OSI_A2DP_SBC_POOL_BLK);
+        s_a2dp_sbc_pool_mask &= ~(1u << idx);
+    }
+}
+/* === end A2DP SBC pool === */
+'''
+
+a1 = 'extern void vPortFree(void *pv);\n'
+assert a1 in s, 'anchor1 missing'
+s = s.replace(a1, a1 + pool, 1)
+
+a2 = 'void *osi_malloc_func(size_t size)\n{\n    void *p = osi_malloc_base(size);'
+r2 = '''void *osi_malloc_func(size_t size)
+{
+    if (size == OSI_A2DP_SBC_POOL_BLK) {
+        void *pooled = osi_a2dp_sbc_pool_alloc();
+        if (pooled) return pooled;
+    }
+    void *p = osi_malloc_base(size);'''
+assert a2 in s, 'anchor2 missing'
+s = s.replace(a2, r2, 1)
+
+a3 = 'void osi_free_func(void *ptr)\n{\n'
+r3 = '''void osi_free_func(void *ptr)
+{
+    if ((uintptr_t)ptr >= (uintptr_t)s_a2dp_sbc_pool &&
+        (uintptr_t)ptr <  (uintptr_t)s_a2dp_sbc_pool + sizeof(s_a2dp_sbc_pool)) {
+        osi_a2dp_sbc_pool_free(ptr);
+        return;
+    }
+'''
+assert a3 in s, 'anchor3 missing'
+s = s.replace(a3, r3, 1)
+
+open(p, 'w', encoding='utf-8').write(s)
+PY
+    info "补丁: $(basename "$f") A2DP SBC 帧静态池 528B×12（蓝牙发射零堆分配、零碎片）"
+}
+patch_bt_osi_sbc_pool
+
 # 配置 target：只在首次或配置不完整时执行。
 # IDF 6.1 新构建系统不生成 build/CMakeCache.txt，已配置的构建目录里有 build.ninja。
 # 每次重复 set-target 会因找不到 CMakeCache.txt 而拒绝清理 build 目录并直接报错退出，
