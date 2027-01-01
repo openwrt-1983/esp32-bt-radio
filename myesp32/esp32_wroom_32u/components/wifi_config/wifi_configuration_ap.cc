@@ -121,7 +121,7 @@ static bool RequestAcceptsGzip(httpd_req_t* req)
 // 零额外堆分配；首块调用时 httpd 自动补 Transfer-Encoding: chunked。
 static esp_err_t SendBinaryChunked(httpd_req_t* req, const char* data, size_t len)
 {
-    char piece[1024];
+    char piece[2048];
     size_t sent = 0;
     size_t chunks = 0;
     while (sent < len) {
@@ -131,14 +131,14 @@ static esp_err_t SendBinaryChunked(httpd_req_t* req, const char* data, size_t le
             return ESP_FAIL;
         }
         sent += want;
-        // 【xg55】C3 单核 160MHz，首页 51KB gzip 连续分块发送（~50 次）若不让出 CPU，
-        // 会长时间饿死同优先级的 radio_play/radio_aout/m3u8_prefetch，导致电台拉流
-        // esp_http_client 3s 建连超时（esp-tls select() timeout / open=28674）与
-        // Segment stalled，即「播电台时刷新配网页电台立马卡死」。每 4 块让出 1 tick，
-        // 让电台解码/拉流与 lwIP 定时器得到调度；首页总耗时仅增加几十 ms，页面无感。
+        // 仅 C3 单核 160MHz 需要每 4 块让出 1 tick 给电台拉流/解码；
+        // 本板双核 240MHz、httpd 优先级已抬到 +6，连续发送不饿死音频，
+        // 去掉主动 delay 并把块 1024→2048，首页 57KB gzip 传输明显加快，治「打开转圈」。
+#ifdef CONFIG_IDF_TARGET_ESP32C3
         if ((++chunks % 4) == 0) {
             vTaskDelay(1);
         }
+#endif
     }
     return httpd_resp_send_chunk(req, nullptr, 0);  // 结束 chunked 响应
 }
@@ -1061,10 +1061,11 @@ void WifiConfigurationAp::StartWebServer(uint8_t max_open_sockets)
     config.max_open_sockets = max_open_sockets;
     config.backlog_conn = (max_open_sockets > 4) ? 8 : 5;
     config.lru_purge_enable = true;
-    // 【本板】双核 240MHz：httpd 抬到 +4（低于电台 play/net 6、aout 5，仍不抢电台流；
-    // 高于 m3u8 prefetch 4 平级），页面响应明显更快。C3 单核时代 +3 的紧缩理由
-    // （httpd 抢占拉流）在双核上不成立。
-    config.task_priority = tskIDLE_PRIORITY + 4;
+    // 【本板】双核 240MHz：httpd 抬到 +6，与电台 play/net 同级、高于 aout(5)。
+    // 之前 +4 低于音频任务，电台/蓝牙播放时 httpd 被抢 CPU，57KB 首页传输被拖慢甚至
+    // 超时 → 浏览器「打开转圈/不加载」。双核有足够算力，抬到 +6 保证页面响应，
+    // 同时 SendBinaryChunked 在本板不再主动让出 CPU，双管齐下。
+    config.task_priority = tskIDLE_PRIORITY + 6;
     // 配网 AP 模式（max_open_sockets=7）保留 15s 兼容 5G 慢连接；STA 门户（4 槽）
     // 设备已联网，缩短到 5s 让刷新中断的半开连接尽快释放 httpd 槽与 lwIP socket，
     // 避免逼近 CONFIG_LWIP_MAX_SOCKETS=14 挤掉电台 esp_http_client 建连。
