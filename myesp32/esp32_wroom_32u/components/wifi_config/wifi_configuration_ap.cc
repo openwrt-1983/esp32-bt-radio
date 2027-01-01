@@ -842,13 +842,10 @@ void WifiConfigurationAp::EnsurePortal()
         nvs_close(nvs);
     }
     BuildAdvancedGroups();
-    // 【xg35】STA（联网后）门户退回 4 槽：xg34 提到 8 并非根因，反而每个 httpd
-    // 会话槽（含 1KB recv_buf）多占约 4KB 堆；启用唤醒词+Opus 后 free sram 仅
-    // 4~6KB（最低 2912B），正是首页 50KB 一次性发送撑爆 TCP 发送缓冲导致
-    // httpd_sock_err: error in send : 11。配合本版首页改 1KB 分块发送
-    // 实测 STA 门户 4 槽也会被浏览器并发请求打满（LRU 强关在途请求，页面发卡），
-    // 统一给 7 槽；LWIP_MAX_SOCKETS 提到 16，给电台 esp_http_client 留足余量。
-    StartWebServer(7);
+    // 【xg35→本板】C3 时代 7 槽是因为堆只剩 4~6KB；本板堆 13~18 万，浏览器并行
+    // 6 路 + 轮询 7 槽经常打满触发 LRU 强关在途请求（页面动不动打不开的主因），
+    // 放宽到 9 槽；LWIP_MAX_SOCKETS 提到 20，电台 esp_http_client 仍有余量。
+    StartWebServer(9);
 }
 
 // 【xg8】停止配网 Web 服务（事件处理器保持注册，析构才注销）。
@@ -999,18 +996,17 @@ void WifiConfigurationAp::StartWebServer(uint8_t max_open_sockets)
     // 新增蓝牙页 8 条 /bt/* 路由后原来 68 的上限会溢出，上调到 96。
     config.max_uri_handlers = 96;
     config.uri_match_fn = httpd_uri_match_wildcard;
-    // 并发连接限制：lwIP socket 总数有限（CONFIG_LWIP_MAX_SOCKETS=14），httpd 另占 3 个内部
-    // socket（+ DNS 1 个），STA 模式用 4 防止 WebSocket/DNS/SNTP 打满（曾报 accept(23)）。
-    // 配网 AP 模式由调用方传 8：Windows 连上后并发探测 + 浏览器 6 路请求，4 不够导致
-    // LRU 强关在途请求/SYN 排队，页面打开很慢。满时仍按 LRU 回收最久未用连接。
+    // 并发连接限制：lwIP socket 总数 20（CONFIG_LWIP_MAX_SOCKETS，本板 240MHz 双核、
+    // 堆 13~18 万，无需沿用 C3 单核小内存的紧缩值）。httpd 另占 3 个内部 socket +
+    // DNS 1 个；电台 esp_http_client 1~2 个；浏览器开页面会并行 6 路 + 轮询，
+    // 9 槽满时仍按 LRU 回收最久未用连接。
     config.max_open_sockets = max_open_sockets;
     config.backlog_conn = (max_open_sockets > 4) ? 8 : 5;
     config.lru_purge_enable = true;
-    // 【xg55】httpd 默认优先级 tskIDLE_PRIORITY+5，与 radio_play(5)/radio_aout(5) 同级、
-    // 且高于 m3u8_prefetch(4)。C3 单核上刷新配网页时，httpd 发 51KB 首页 + 并发多路
-    // 短连接会抢占单核、把电台拉流挤断（esp-tls select() timeout / open=28674 /
-    // Segment stalled）。降到 +3，低于电台全部任务，让电台优先，Web 仍可正常响应。
-    config.task_priority = tskIDLE_PRIORITY + 3;
+    // 【本板】双核 240MHz：httpd 抬到 +4（低于电台 play/net 6、aout 5，仍不抢电台流；
+    // 高于 m3u8 prefetch 4 平级），页面响应明显更快。C3 单核时代 +3 的紧缩理由
+    // （httpd 抢占拉流）在双核上不成立。
+    config.task_priority = tskIDLE_PRIORITY + 4;
     // 配网 AP 模式（max_open_sockets=7）保留 15s 兼容 5G 慢连接；STA 门户（4 槽）
     // 设备已联网，缩短到 5s 让刷新中断的半开连接尽快释放 httpd 槽与 lwIP socket，
     // 避免逼近 CONFIG_LWIP_MAX_SOCKETS=14 挤掉电台 esp_http_client 建连。

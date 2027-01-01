@@ -70,7 +70,7 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/v2/4m-esp32-wroom-32u.csv"
 
 # --- 配网易用：httpd 7 槽 + 电台拉流同时在线 ---
-CONFIG_LWIP_MAX_SOCKETS=16
+CONFIG_LWIP_MAX_SOCKETS=20
 
 # --- CPU 占用率显示：需 FreeRTOS 运行时间统计（时钟源默认 esp_timer，开销极小） ---
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y

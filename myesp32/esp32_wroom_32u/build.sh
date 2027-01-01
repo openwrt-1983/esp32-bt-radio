@@ -129,7 +129,7 @@ if [[ ! -f "$BUILD_PROJECT/build/build.ninja" || ! -f "$BUILD_PROJECT/sdkconfig"
 fi
 
 # 编译（失败时把日志末尾打出来，方便定位）
-ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 16
+ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 20
 # CPU 占用率统计（GetCpuUsedPercent 依赖 ulTaskGetIdleRunTimeCounter，不开则网页永远显示已用 0%）
 ensure_sdkconfig CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS y
 # CPU 主频 240MHz（老构建目录沿用 160 时也要钉住；choice 项 240 要置 y、160 要 unset）
