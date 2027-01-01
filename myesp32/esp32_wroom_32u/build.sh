@@ -130,6 +130,8 @@ fi
 
 # 编译（失败时把日志末尾打出来，方便定位）
 ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 16
+# CPU 占用率统计（GetCpuUsedPercent 依赖 ulTaskGetIdleRunTimeCounter，不开则网页永远显示已用 0%）
+ensure_sdkconfig CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS y
 # CPU 主频 240MHz（老构建目录沿用 160 时也要钉住；choice 项 240 要置 y、160 要 unset）
 ensure_sdkconfig CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240 y
 ensure_sdkconfig CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 240
