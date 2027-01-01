@@ -985,9 +985,10 @@ void WifiConfigurationAp::StartAccessPoint()
 }
 
 // ---------------- Web 服务看门狗（自愈） ----------------
-// 「时间长了页面打不开」的兜底：每 60s 对 127.0.0.1:<port> 做一次真实 HTTP 探测，
-// 连续 2 次失败（TCP 连不上或收不到 HTTP 应答）即自动重建 httpd（StopPortal +
-// EnsurePortal），无需重启整机。单次失败不算（可能只是电台拉流瞬间抢 CPU）。
+// 「时间长了页面打不开」的兜底：每 10s 对 127.0.0.1:<port> 做一次真实 HTTP 探测，
+// 连续 2 次失败（TCP 连不上或收不到 HTTP 应答，≈20s）即自动重建 httpd（StopPortal +
+// EnsurePortal），无需重启整机，最坏 30s 内恢复。连续 2 次跨 20s 都失败基本排除
+// 电台拉流瞬间抢 CPU 的抖动，误杀概率很低。
 static WifiConfigurationAp* s_ap_instance = nullptr;   // StartWebServer 时登记
 static uint16_t s_http_port = 80;
 static TaskHandle_t s_http_watchdog = nullptr;
@@ -1018,7 +1019,7 @@ static bool HttpProbeOnce() {
 static void HttpWatchdogTask(void*) {
     int fails = 0;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(60000));
+        vTaskDelay(pdMS_TO_TICKS(10000));
         WifiConfigurationAp* self = s_ap_instance;
         if (!self || !self->IsPortalRunning()) { fails = 0; continue; }
         if (HttpProbeOnce()) { fails = 0; continue; }
@@ -1028,7 +1029,7 @@ static void HttpWatchdogTask(void*) {
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         if (fails >= 2) {
-            ESP_LOGE(TAG, "httpd unreachable for 2 min, rebuilding web server (no reboot)");
+            ESP_LOGE(TAG, "httpd unreachable for ~20s, rebuilding web server (no reboot)");
             self->StopPortal();
             vTaskDelay(pdMS_TO_TICKS(500));
             self->EnsurePortal();
