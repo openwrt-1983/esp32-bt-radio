@@ -18,6 +18,8 @@
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/stream_buffer.h>
+
+#include "bt_audio_manager.h"
 #include <freertos/task.h>
 
 #include "audio_codec.h"
@@ -704,7 +706,18 @@ void RadioPlayer::Run(unsigned generation, const std::string& name, std::string 
             try_caps(kPcmBufCapsMp3Fallback, 2, 0);
         }
     } else {
-        try_caps(kPcmBufCapsOther, 3, 0);
+        if (BtAudioSavedMode() == 1) {
+            // 【蓝牙发射模式】BT 协议栈发送队列最多 12 个 SBC 包 × 4112B ≈ 49KB，
+            // 与 PCM 抖动缓冲争同一块内部堆：缓冲贪 32KB 后 free 只剩 ~10K，
+            // BT_OSI malloc(4112) 频繁失败 → SBC 丢帧 → 耳机里一卡一卡。
+            // 收敛到 8→6→4KB，并要求分配后仍留 24KB 给蓝牙队列；留不出就降档。
+            static constexpr size_t kPcmBufCapsBtSrc[] = {8 * 1024, 6 * 1024, 4 * 1024};
+            if (!try_caps(kPcmBufCapsBtSrc, 3, 24 * 1024)) {
+                try_caps(kPcmBufCapsBtSrc, 3, 0);
+            }
+        } else {
+            try_caps(kPcmBufCapsOther, 3, 0);
+        }
     }
     if (pcm_stream) {
         // @16kHz 单声道 = 32000 B/s，bytes/32 ≈ 毫秒
