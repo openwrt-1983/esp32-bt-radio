@@ -33,6 +33,7 @@ idf_component_register(SRCS ${SOURCES}
                         esp_wifi
                         nvs_flash
                         bt
+                        espressif__cjson
                         libhelix_aac
                         libhelix_mp3
                         espressif__esp_audio_codec

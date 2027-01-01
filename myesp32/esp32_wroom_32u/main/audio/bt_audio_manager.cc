@@ -38,6 +38,7 @@
 #include "esp_bt.h"
 #include "esp_bt_main.h"
 #include "esp_bt_device.h"
+#include "cJSON.h"
 #include "esp_gap_bt_api.h"
 #include "esp_a2dp_api.h"
 
@@ -327,13 +328,21 @@ void RecordDevice(const uint8_t* bda, const char* name, int rssi, uint32_t cod) 
 
 bool LookupSavedName(const uint8_t* bda, char* out, int out_cap);   // 定义在下方（持久化段）
 
-bool LookupDeviceName(const uint8_t* bda, char* out, int out_cap) {
-    std::lock_guard<std::mutex> lock(s_dev_mutex);
+// 仅查扫描缓存，需已持有 s_dev_mutex（BuildDevicesJson 等锁内场景复用）
+bool LookupScanListLocked(const uint8_t* bda, char* out, int out_cap) {
     for (int i = 0; i < s_device_count; ++i) {
         if (memcmp(s_devices[i].bda, bda, 6) == 0) {
             snprintf(out, static_cast<size_t>(out_cap), "%s", s_devices[i].name);
             return true;
         }
+    }
+    return false;
+}
+
+bool LookupDeviceName(const uint8_t* bda, char* out, int out_cap) {
+    {
+        std::lock_guard<std::mutex> lock(s_dev_mutex);
+        if (LookupScanListLocked(bda, out, out_cap)) return true;
     }
     // 扫描列表里没有（重启后/未扫描过）：查 NVS 持久化的已配对设备名
     return LookupSavedName(bda, out, out_cap);
@@ -421,6 +430,7 @@ void RememberPeerName(const uint8_t* bda, const char* name) {
 }
 
 bool LookupSavedName(const uint8_t* bda, char* out, int out_cap) {
+    std::lock_guard<std::mutex> lock(s_dev_mutex);
     for (int i = 0; i < s_saved_count; ++i) {
         if (memcmp(s_saved_names[i].bda, bda, 6) == 0 && s_saved_names[i].name[0]) {
             snprintf(out, static_cast<size_t>(out_cap), "%s", s_saved_names[i].name);
@@ -428,6 +438,41 @@ bool LookupSavedName(const uint8_t* bda, char* out, int out_cap) {
         }
     }
     return false;
+}
+
+// ------------------------------------------------ 自动回连（发射模式）
+// 已配对/连接过的耳机配对后通常退出可被发现状态，扫描搜不到它；
+// 但只要它重新开机进入范围，我们主动发起 ACL 连接就能连上并重新配对。
+// 发射模式未连接时每 ~15s 轮询一次记忆的设备，实现"设备一出现就自动连接"。
+constexpr int64_t kAutoconnIntervalUs = 15000000LL;        // 15s 一次尝试
+constexpr int64_t kManualSuppressUs = 300000000LL;         // 手动断开后 5 分钟内不自动回连
+int64_t s_last_autoconn_us = -kAutoconnIntervalUs;         // 负初值：启动后第一次心跳立即尝试
+int s_autoconn_idx = 0;                                    // 轮询候选索引
+int64_t s_manual_disc_us = 0;                              // 手动断开时间戳（0=无）
+uint8_t s_manual_disc_bda[6] = {};
+
+// 回连候选 = 蓝牙协议栈配对表 ∪ NVS 记忆设备（去重）
+int CollectReconnectCandidates(uint8_t out[][6], int cap) {
+    int n = 0;
+    if (s_stack_inited) {
+        esp_bd_addr_t bonds[8];
+        int nb = esp_bt_gap_get_bond_device_num();
+        if (nb > 8) nb = 8;
+        if (nb > 0 && esp_bt_gap_get_bond_device_list(&nb, bonds) == ESP_OK) {
+            for (int i = 0; i < nb && n < cap; ++i) {
+                memcpy(out[n++], bonds[i], 6);
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(s_dev_mutex);
+    for (int i = 0; i < s_saved_count && n < cap; ++i) {
+        bool dup = false;
+        for (int j = 0; j < n; ++j) {
+            if (memcmp(out[j], s_saved_names[i].bda, 6) == 0) { dup = true; break; }
+        }
+        if (!dup) memcpy(out[n++], s_saved_names[i].bda, 6);
+    }
+    return n;
 }
 
 // ---------------------------------------------------------------- 环形缓冲
@@ -902,6 +947,7 @@ void HandleConnState(uint8_t state, const uint8_t* bda) {
         memcpy(s_peer_bda, bda, 6);
         s_media_state = 0;
         s_audio_started = false;
+        s_manual_disc_us = 0;   // 已连上，清掉手动断开抑制
         SetPeerInfo(true, bda);
         char name[kMaxNameLen] = {};
         if (!LookupDeviceName(bda, name, sizeof(name))) {
@@ -973,6 +1019,36 @@ void HandleHeartbeat() {
         s_media_state == 0) {
         s_media_state = 1;
         esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY);
+    }
+    // 自动回连：发射模式、未连接、没在扫描/连接时，轮询记忆的设备发起连接
+    if (s_role_state == RS_READY && s_cur_role == ROLE_SOURCE && !s_connected &&
+        !s_connecting && !s_pending_connect && !s_disc_running) {
+        const int64_t now = esp_timer_get_time();
+        if (now - s_last_autoconn_us >= kAutoconnIntervalUs) {
+            s_last_autoconn_us = now;
+            uint8_t cands[16][6];
+            int n = CollectReconnectCandidates(cands, 16);
+            if (n > 0) {
+                s_autoconn_idx %= n;
+                for (int k = 0; k < n; ++k) {
+                    int idx = (s_autoconn_idx + k) % n;
+                    // 手动断开的设备 5 分钟内不自动回连（避免一断开就又连回去）
+                    if (s_manual_disc_us &&
+                        memcmp(cands[idx], s_manual_disc_bda, 6) == 0 &&
+                        now - s_manual_disc_us < kManualSuppressUs) {
+                        continue;
+                    }
+                    memcpy(s_peer_bda, cands[idx], 6);
+                    if (esp_a2d_source_connect(s_peer_bda) == ESP_OK) {
+                        s_connecting = true;
+                        s_autoconn_idx = (idx + 1) % n;
+                        ESP_LOGI(TAG, "Auto-reconnect attempt sent");
+                        break;
+                    }
+                }
+                s_autoconn_idx %= (n > 0 ? n : 1);
+            }
+        }
     }
 }
 
@@ -1181,6 +1257,9 @@ void HandleConnect(const uint8_t* bda) {
 
 void HandleDisconnect() {
     if (!s_connected) return;
+    // 记录手动断开：该设备 5 分钟内不自动回连（用户可能想拿到别处用）
+    memcpy(s_manual_disc_bda, s_peer_bda, 6);
+    s_manual_disc_us = esp_timer_get_time();
     DisconnectPeer();
 }
 
@@ -1299,23 +1378,57 @@ int BuildDevicesJson(char* buf, int cap) {
         }
     }
     j.add("],\"bonded\":[");
-    if (stack_ok) {
-        esp_bd_addr_t bonds[8];
-        int nb = esp_bt_gap_get_bond_device_num();
-        if (nb > 8) nb = 8;
-        if (nb > 0 && esp_bt_gap_get_bond_device_list(&nb, bonds) == ESP_OK) {
-            for (int i = 0; i < nb; ++i) {
-                if (i) j.add(",");
-                char mac[18];
-                BdaToStr(bonds[i], mac);
-                char name[kMaxNameLen] = {};
-                LookupDeviceName(bonds[i], name, sizeof(name));
-                j.add("{\"mac\":");
-                j.addStr(mac);
-                j.add(",\"name\":");
-                j.addStr(name);
-                j.add("}");
+    {
+        // 已配对列表 = 协议栈配对表（栈已启时）∪ NVS 记忆设备；
+        // 名字优先扫描缓存，其次 NVS 持久化（重启后扫描列表为空也能显示名字）
+        uint8_t seen[16][6];
+        int nseen = 0;
+        bool first = true;
+        auto emit = [&](const uint8_t* bda, const char* fallback_name) -> bool {
+            bool dup = false;
+            for (int i = 0; i < nseen; ++i) {
+                if (!memcmp(seen[i], bda, 6)) { dup = true; break; }
             }
+            if (dup) return false;
+            if (nseen < 16) memcpy(seen[nseen++], bda, 6);
+            char nm[kMaxNameLen] = {};
+            if (!LookupDeviceName(bda, nm, sizeof(nm)) &&
+                fallback_name && fallback_name[0]) {
+                snprintf(nm, sizeof(nm), "%s", fallback_name);
+            }
+            char mac[18];
+            BdaToStr(bda, mac);
+            if (!first) j.add(",");
+            first = false;
+            j.add("{\"mac\":");
+            j.addStr(mac);
+            j.add(",\"name\":");
+            j.addStr(nm);
+            j.add("}");
+            return true;
+        };
+        if (stack_ok) {
+            esp_bd_addr_t bonds[8];
+            int nb = esp_bt_gap_get_bond_device_num();
+            if (nb > 8) nb = 8;
+            if (nb > 0 && esp_bt_gap_get_bond_device_list(&nb, bonds) == ESP_OK) {
+                for (int i = 0; i < nb; ++i) emit(bonds[i], nullptr);
+            }
+        }
+        // NVS 记忆设备：锁内拷出快照再发射（emit 里的查询函数会再加锁）
+        {
+            uint8_t snap_bda[8][6];
+            char snap_name[8][kMaxNameLen];
+            int snap_n = 0;
+            {
+                std::lock_guard<std::mutex> lock(s_dev_mutex);
+                snap_n = s_saved_count > 8 ? 8 : s_saved_count;
+                for (int i = 0; i < snap_n; ++i) {
+                    memcpy(snap_bda[i], s_saved_names[i].bda, 6);
+                    snprintf(snap_name[i], sizeof(snap_name[i]), "%s", s_saved_names[i].name);
+                }
+            }
+            for (int i = 0; i < snap_n; ++i) emit(snap_bda[i], snap_name[i]);
         }
     }
     j.add("]}");
@@ -1333,6 +1446,55 @@ extern "C" int bt_audio_status_json(char* buf, int cap) {
 
 extern "C" int bt_audio_devices_json(char* buf, int cap) {
     return BuildDevicesJson(buf, cap);
+}
+
+// 配置文件导入 [蓝牙] 段：{"mode":0-2,"last_mac":"...","devices":[{"mac","name"}...]}
+// 只写 NVS（名字/模式/最近设备），不重启——导入流程末尾统一重启后生效。
+// 配对密钥本身在蓝牙控制器 NVS 里无法凭 MAC 复制；导入后自动回连会触发重新配对（Just Works 自动确认）。
+extern "C" int bt_audio_import_config(const char* json) {
+    if (!json) return -1;
+    cJSON* root = cJSON_Parse(json);
+    if (!root) return -1;
+    int rc = -1;
+    cJSON* mode = cJSON_GetObjectItemCaseSensitive(root, "mode");
+    if (cJSON_IsNumber(mode) && mode->valueint >= 0 && mode->valueint <= 2) {
+        BtModeSave(mode->valueint);
+        std::lock_guard<std::mutex> lock(s_info_mutex);
+        s_info.mode = mode->valueint;
+        rc = 0;
+    } else {
+        rc = 0;   // 无 mode 字段也允许只导入设备名
+    }
+    // devices：逐条写入 NVS 记忆（RememberPeerName 同时刷新最近设备）
+    cJSON* devices = cJSON_GetObjectItemCaseSensitive(root, "devices");
+    if (cJSON_IsArray(devices)) {
+        cJSON* d = nullptr;
+        cJSON_ArrayForEach(d, devices) {
+            cJSON* mac = cJSON_GetObjectItemCaseSensitive(d, "mac");
+            cJSON* name = cJSON_GetObjectItemCaseSensitive(d, "name");
+            if (!cJSON_IsString(mac) || !mac->valuestring) continue;
+            uint8_t bda[6];
+            if (!StrToBda(mac->valuestring, bda)) continue;
+            RememberPeerName(bda, cJSON_IsString(name) && name->valuestring ? name->valuestring : "");
+        }
+        rc = 0;
+    }
+    // last_mac：恢复"最近连接的设备"（放在 devices 之后处理，保证它是显示的那台）
+    cJSON* last = cJSON_GetObjectItemCaseSensitive(root, "last_mac");
+    if (cJSON_IsString(last) && last->valuestring) {
+        uint8_t bda[6];
+        if (StrToBda(last->valuestring, bda)) {
+            char name[kMaxNameLen] = {};
+            LookupDeviceName(bda, name, sizeof(name));
+            RememberPeerName(bda, name);
+            std::lock_guard<std::mutex> lock(s_info_mutex);
+            BdaToStr(bda, s_info.peer_mac);
+            snprintf(s_info.peer_name, sizeof(s_info.peer_name), "%s", name);
+        }
+        rc = 0;
+    }
+    cJSON_Delete(root);
+    return rc;
 }
 
 extern "C" int bt_audio_set_mode(int mode) {

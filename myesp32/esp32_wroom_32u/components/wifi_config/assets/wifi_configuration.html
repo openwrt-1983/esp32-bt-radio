@@ -1881,7 +1881,7 @@ st_not_connected: 'Not connected',
 st_time_unsynced: 'Not synced (waiting for network time)',
 screenshot_dl: 'Download screenshot',
 config_title: 'Config file (esp32-bt-radio.txt)',
-config_note: 'Export: WiFi (with passwords) + display/LED brightness + flip + wake-on-sleep + screen-off time + mic sensitivity + resample + advanced settings + stations/podcasts/favorites + volume. Edit the file freely, then import to restore.',
+config_note: 'Export: WiFi (with passwords) + display/LED brightness + flip + wake-on-sleep + screen-off time + mic sensitivity + resample + advanced settings + stations/podcasts/favorites + volume + paired Bluetooth devices (names, auto-reconnect). Edit the file freely, then import to restore.',
 config_export: 'Export config',
 config_import_btn: 'Import config',
 config_done: 'Config exported (esp32-bt-radio.txt)',
@@ -2759,7 +2759,7 @@ st_not_connected: '未连接',
 st_time_unsynced: '未同步（未联网校时）',
 screenshot_dl: '下载屏幕截图',
 config_title: '配置文件（esp32-bt-radio.txt）',
-config_note: '导出：WiFi（含密码）+ 显示屏/LED 亮度 + 反转 + 熄屏保持唤醒 + 息屏时间 + 麦克风灵敏度 + 重采样 + 高级设置 + 电台/播客/收藏 + 音量。可自行编辑后导入恢复。',
+config_note: '导出：WiFi（含密码）+ 显示屏/LED 亮度 + 反转 + 熄屏保持唤醒 + 息屏时间 + 麦克风灵敏度 + 重采样 + 高级设置 + 电台/播客/收藏 + 音量 + 蓝牙设备（名称与自动回连）。可自行编辑后导入恢复。',
 config_export: '导出配置文件',
 config_import_btn: '导入配置文件',
 config_done: '配置已导出（esp32-bt-radio.txt）',
@@ -4053,6 +4053,21 @@ const resp = await fetch('/screen/off_minutes', { cache: 'no-store' });
 const data = await resp.json();
 if (data && typeof data.value === 'number') screenOffMin = data.value;
 } catch (e) {}
+// 蓝牙段：模式 + 已记忆的蓝牙设备（MAC=名称）+ 最近连接的设备
+let btMode = null;
+let btDevices = [];
+let btLastMac = '';
+try {
+const st = await fetch('/bt/status', { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
+if (st && typeof st.mode === 'number') {
+btMode = st.mode;
+btLastMac = (st.peer_mac && st.peer_mac.length) ? st.peer_mac : '';
+}
+const dv = await fetch('/bt/devices', { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
+if (dv && Array.isArray(dv.bonded)) {
+btDevices = dv.bonded.filter(d => d && d.mac);
+}
+} catch (e) {}
 // 高级设置：OTA / 睡眠 / Tavily / Firecrawl / WiFi 等全部分组、全部字段逐条导出
 const advancedLines = [];
 const advResp = await fetch('/advanced/config?lang=zh-CN', { cache: 'no-store' });
@@ -4105,6 +4120,7 @@ const lines = [
 '# [音频] mic_gain=1.0-2.0、resample_hermite=0 或 1（重启生效）',
 '# [高级] 段为 分组.字段=值，下拉项只导出数字（如 wifi.max_tx_power=20）',
 '# [音量] volume=0-100（只写数字，0 静音，100 最大，如 60）',
+'# [蓝牙] mode=0/1/2；last=最近连接的设备 MAC；device=MAC=名称（每行一台，导入后自动回连）',
 '',
 '[网络]',
 ...wifiLines,
@@ -4134,7 +4150,12 @@ const lines = [
 ...podcastFavorites.map(f => f.name + '=' + f.url),
 '',
 '[音量]',
-'volume=' + (document.getElementById('np-vol') ? document.getElementById('np-vol').value : '60')
+'volume=' + (document.getElementById('np-vol') ? document.getElementById('np-vol').value : '60'),
+'',
+'[蓝牙]',
+...(btMode !== null ? ['mode=' + btMode] : []),
+...(btLastMac ? ['last=' + btLastMac] : []),
+...btDevices.map(d => 'device=' + d.mac + '=' + (d.name || ''))
 ];
 const text = lines.join('\n');
 preview.textContent = text;
@@ -4298,7 +4319,7 @@ preview.hidden = false;
 const seq = ++importSeq;
 importDone = false;
 feedback.textContent = '正在导入配置，请勿关闭页面…';
-const sections = { '[网络]': 'wifi', '[显示]': 'display', '[音频]': 'audio', '[高级]': 'advanced', '[高级设置]': 'advanced', '[电台]': 'stations', '[播客]': 'podcasts', '[收藏]': 'favs', '[音量]': 'vol' };
+const sections = { '[网络]': 'wifi', '[显示]': 'display', '[音频]': 'audio', '[高级]': 'advanced', '[高级设置]': 'advanced', '[电台]': 'stations', '[播客]': 'podcasts', '[收藏]': 'favs', '[音量]': 'vol', '[蓝牙]': 'bt' };
 let current = null;
 const wifiLines = [];
 const displayLines = [];
@@ -4307,6 +4328,7 @@ const advancedLines = [];
 const stationLines = [];
 const podcastLines = [];
 const favLines = [];
+const btLines = [];
 let volLine = '60';
 text.split('\n').forEach(ln => {
 const t = ln.trim();
@@ -4319,6 +4341,7 @@ else if (current === 'advanced') advancedLines.push(t);
 else if (current === 'stations') stationLines.push(t);
 else if (current === 'podcasts') podcastLines.push(t);
 else if (current === 'favs') favLines.push(t);
+else if (current === 'bt') btLines.push(t);
 else if (current === 'vol') volLine = t;
 });
 radioStations = stationLines.map(l => {
@@ -4490,6 +4513,33 @@ podcast_favs: podcastFavorites
 } catch (e) {
 feedback.textContent = '导入未完成（电台/播客/收藏保存失败）：' + e.message + '，已取消重启，请重试';
 return;
+}
+// [蓝牙] 段：设备名/最近设备/模式 写入 NVS（不立即重启，导入末尾统一重启生效）
+if (btLines.length) {
+let btMode = null;
+let btLast = '';
+const btDevices = [];
+for (const l of btLines) {
+const p = splitConfigPair(l);
+if (!p) continue;
+if (p[0] === 'mode') {
+const v = parseInt(p[1], 10);
+if (v >= 0 && v <= 2) btMode = v;
+} else if (p[0] === 'last') {
+btLast = p[1].trim();
+} else if (p[0] === 'device') {
+const q = splitConfigPair(p[1]);
+if (q && q[0]) btDevices.push({ mac: q[0].trim(), name: (q[1] || '').trim() });
+}
+}
+if (btMode !== null || btDevices.length || btLast) {
+try {
+await postJsonChecked('/bt/import', { mode: btMode, last_mac: btLast, devices: btDevices });
+} catch (e) {
+feedback.textContent = '导入未完成（蓝牙设备保存失败）：' + e.message + '，已取消重启，请重试';
+return;
+}
+}
 }
 // 所有部分都已成功写入，标记为完全导入 → 等 2 秒后自动重启
 importDone = true;

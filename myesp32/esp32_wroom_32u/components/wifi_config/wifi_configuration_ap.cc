@@ -47,6 +47,7 @@ int bt_audio_stop_scan(void) __attribute__((weak));
 int bt_audio_connect_mac(const char* mac) __attribute__((weak));
 int bt_audio_disconnect(void) __attribute__((weak));
 int bt_audio_remove_bond_mac(const char* mac) __attribute__((weak));
+int bt_audio_import_config(const char* json) __attribute__((weak));
 }
 
 static bool BtReadJsonBody(httpd_req_t* req, char* buf, size_t cap)
@@ -2954,6 +2955,20 @@ setInterval(pull, 1500);
         .user_ctx = nullptr,
     };
     ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &bt_connect));
+
+    // POST /bt/import  Body: {"mode":0-2,"last_mac":"...","devices":[{"mac","name"}...]}
+    // 配置文件导入 [蓝牙] 段：只写 NVS（模式/设备名/最近设备），不立即重启
+    const httpd_uri_t bt_import = {
+        .uri = "/bt/import", .method = HTTP_POST,
+        .handler = [](httpd_req_t* req) -> esp_err_t {
+            char buf[2048] = {};
+            if (!BtReadJsonBody(req, buf, sizeof(buf))) return ESP_FAIL;
+            int rc = bt_audio_import_config ? bt_audio_import_config(buf) : -1;
+            return BtSendResult(req, rc);
+        },
+        .user_ctx = nullptr,
+    };
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &bt_import));
 
     // POST /bt/disconnect -> 断开当前蓝牙音频连接
     const httpd_uri_t bt_disconnect = {
