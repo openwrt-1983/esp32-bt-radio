@@ -82,25 +82,15 @@ struct PesBuf {
     }
 };
 
-// PCM 输出缓冲跨分片复用：8KB 固定（Helix AAC 单帧输出硬下限），分配一次后锁死复用，
-// 不再每片 new/free 切碎堆。必须在 Run 开头拉流前趁堆充裕一次性分配，
-// 之后 HTTP client 再怎么吃堆，g_pcm_samples 已锁死、直接复用，不再 skip 整片。
-std::vector<int16_t> g_pcm_buf;
-size_t g_pcm_samples = 0;  // 0=未分配；分配后锁死尺寸，绝不扩容（杜绝碎片下 bad_alloc）
+// PCM 输出缓冲：8KB 固定（Helix AAC 单帧输出硬下限），在全局静态构造期（app_main 之前、
+// 蓝牙/WiFi/httpd 均未启动、堆最连续）一次性分配并锁死复用。此前放在 Run() 开头（解码器
+// 打开之后）才分配，探测+20.7KB Helix 解码器已把 largest 压到 6912 < 8KB，导致全片
+// "Heap too low for PCM buffer" skip 无声。提前到全局构造期后，容量锁死 4096、跨分片
+// 零分配、不再参与播放期堆竞争，且 output 回调签名不变。
+std::vector<int16_t> g_pcm_buf(kPcmBufSamples, 0);
+size_t g_pcm_samples = kPcmBufSamples;
 bool EnsurePcmBuf() {
-    if (g_pcm_samples) return true;  // 已分配，跨分片复用，尺寸不再变化
-    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t want = kPcmBufSamples;
-    if (largest < want * sizeof(int16_t) + 512) {
-        ESP_LOGW(TAG, "Heap too low for PCM buffer (%u B), skip this segment",
-                 (unsigned)(want * sizeof(int16_t)));
-        return false;
-    }
-    g_pcm_buf.assign(want, 0);
-    g_pcm_samples = want;
-    ESP_LOGI(TAG, "PCM buffer: %u samples (%u B), largest=%u",
-             (unsigned)want, (unsigned)(want * sizeof(int16_t)), (unsigned)largest);
-    return true;
+    return true;  // 已在全局构造期分配并锁死，跨分片复用
 }
 }  // namespace
 
