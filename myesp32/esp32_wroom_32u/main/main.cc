@@ -49,7 +49,7 @@ static constexpr int NUM_STATIONS = sizeof(STATIONS) / sizeof(STATIONS[0]);
 #define LED_GPIO  GPIO_NUM_2
 
 static int current_station = 0;
-static bool playing = false;
+static std::atomic<bool> playing{false};
 static int volume = 70;
 
 // ---------------- OLED 息屏：无操作超过设定分钟自动关屏，按键/网页操作唤醒 ----------------
@@ -181,8 +181,8 @@ static int ui_load_int(const char* key, int def) {
     return static_cast<int>(v);
 }
 
-// 板载蓝灯（GPIO2，LEDC PWM 调光；默认一半亮度 128，避免刺眼）
-static int s_led_brightness = 128;
+// 板载蓝灯（GPIO2，LEDC PWM 调光；默认亮度 80，避免刺眼）
+static int s_led_brightness = 80;
 static std::atomic<bool> s_led_on{false};   // 当前闪烁相位是否点亮，由 led_task 维护
 static constexpr uint32_t kLedDutyMax = (1u << 13) - 1;  // 13-bit 满占空比
 
@@ -212,19 +212,20 @@ static void led_apply_brightness(int v) {
 //   联网、未播放     ：亮 1s / 灭 1s（周期 2s）
 //   播放网络电台/网络播放：亮 500ms / 灭 500ms（周期 1s）
 static void led_task(void* arg) {
-    constexpr uint32_t kStepMs = 50;
+    constexpr uint32_t kStepMs = 25;
     int last_mode = -1;
-    uint32_t phase_ms = 0;
+    TickType_t phase_start_tick = 0;   // 当前相位起点（绝对 tick），避免累加步长被抢占漂移
     while (true) {
         bool online = WifiManager::GetInstance().IsConnected();
         int mode = !online ? 0 : (playing ? 2 : 1);
         uint32_t period_ms = (mode == 0) ? 6000 : (mode == 1) ? 2000 : 1000;
         uint32_t on_ms     = (mode == 0) ? 3000 : (mode == 1) ? 1000 : 500;
         if (mode != last_mode) {
-            phase_ms = 0;   // 状态切换后从亮相位重新开始，便于立刻看出节奏变化
+            phase_start_tick = xTaskGetTickCount();  // 状态切换后从亮相位重新开始
             last_mode = mode;
         }
-        bool want_on = phase_ms < on_ms;
+        uint32_t elapsed_ms = pdTICKS_TO_MS(xTaskGetTickCount() - phase_start_tick);
+        bool want_on = (elapsed_ms % period_ms) < on_ms;
         if (want_on != s_led_on) {
             s_led_on = want_on;
             led_write(s_led_on);
@@ -237,7 +238,6 @@ static void led_task(void* arg) {
             if (g_oled) g_oled->SetPower(false);
             ESP_LOGI(TAG, "OLED screen off (%d min idle)", s_screen_off_min);
         }
-        phase_ms = (phase_ms + kStepMs) % period_ms;
         vTaskDelay(pdMS_TO_TICKS(kStepMs));
     }
 }
@@ -262,7 +262,7 @@ static void led_init() {
     ch.flags.output_invert = 1;
     ESP_ERROR_CHECK(ledc_channel_config(&ch));
 
-    s_led_brightness = ui_load_int("led_bright", 128);
+    s_led_brightness = ui_load_int("led_bright", 80);
     s_last_activity_tick = xTaskGetTickCount();
     led_write(false);   // 初始灭，由 led_task 按网络/播放状态点亮
     xTaskCreate(led_task, "led_blink", 2048, nullptr, 2, nullptr);
