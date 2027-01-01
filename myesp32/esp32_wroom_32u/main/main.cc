@@ -210,7 +210,7 @@ static void led_apply_brightness(int v) {
 // 指示灯三态闪烁：
 //   未联网           ：亮 3s / 灭 3s（周期 6s）
 //   联网、未播放     ：亮 1s / 灭 1s（周期 2s）
-//   播放网络电台/网络播放：亮 500ms / 灭 500ms（周期 1s）
+//   播放网络电台/网络播放：亮 300ms / 灭 300ms（周期 600ms，更急促）
 static void led_task(void* arg) {
     constexpr uint32_t kStepMs = 10;
     int last_mode = -1;
@@ -218,29 +218,19 @@ static void led_task(void* arg) {
     while (true) {
         bool online = WifiManager::GetInstance().IsConnected();
         // 播放态优先于联网态：网络电台播放中 WiFi 假连接瞬时重连(force_reconnect_if_stalled)
-        // 会让 IsConnected() 短暂变 false，若先判 !online 就会从 500ms 档掉到 3s/3s 档，
-        // 实测表现为「播放时指示灯不是 500ms」。playing 为真时恒定 500ms/500ms。
+        // 会让 IsConnected() 短暂变 false，若先判 !online 就会从 300ms 档掉到 3s/3s 档。
         int mode = playing ? 2 : (!online ? 0 : 1);
-        uint32_t period_ms = (mode == 0) ? 6000 : (mode == 1) ? 2000 : 1000;
-        uint32_t on_ms     = (mode == 0) ? 3000 : (mode == 1) ? 1000 : 500;
+        uint32_t period_ms = (mode == 0) ? 6000 : (mode == 1) ? 2000 : 600;
+        uint32_t on_ms     = (mode == 0) ? 3000 : (mode == 1) ? 1000 : 300;
         if (mode != last_mode) {
             phase_start_tick = xTaskGetTickCount();  // 状态切换后从亮相位重新开始
             last_mode = mode;
-            ESP_LOGI(TAG, "LED mode=%d (playing=%d online=%d, %s)",
-                     mode, (int)playing.load(), (int)online,
-                     mode == 2 ? "500/500ms" : mode == 1 ? "1s/1s" : "3s/3s");
         }
         uint32_t elapsed_ms = pdTICKS_TO_MS(xTaskGetTickCount() - phase_start_tick);
         bool want_on = (elapsed_ms % period_ms) < on_ms;
         if (want_on != s_led_on) {
             s_led_on = want_on;
             led_write(s_led_on);
-            static TickType_t last_flip_tick = 0;
-            TickType_t now_tick = xTaskGetTickCount();
-            ESP_LOGI(TAG, "LED flip %s, interval=%lu ms (mode=%d)",
-                     s_led_on.load() ? "ON " : "OFF",
-                     (unsigned long)pdTICKS_TO_MS(now_tick - last_flip_tick), mode);
-            last_flip_tick = now_tick;
         }
         // 息屏超时：无按键/网页操作超过设定分钟则关屏（GDDRAM 保持，唤醒即恢复）
         if (s_screen_on && s_screen_off_min > 0 &&
@@ -277,9 +267,9 @@ static void led_init() {
     s_led_brightness = ui_load_int("led_bright", 30);
     s_last_activity_tick = xTaskGetTickCount();
     led_write(false);   // 初始灭，由 led_task 按网络/播放状态点亮
-    // 优先级 22：蓝牙发射/WiFi/拉流满载时不被饿死，保证 500/500ms 亮灭边沿准时
+    // 优先级 22：蓝牙发射/WiFi/拉流满载时不被饿死，保证 300/300ms 亮灭边沿准时
     xTaskCreate(led_task, "led_blink", 2048, nullptr, 22, nullptr);
-    ESP_LOGI(TAG, "LED init: GPIO2 PWM brightness=%d (3s/1s/500ms blink)", s_led_brightness);
+    ESP_LOGI(TAG, "LED init: GPIO2 PWM brightness=%d (3s/1s/300ms blink)", s_led_brightness);
 }
 
 // 首次启动：把内置 4 个电台写进网页电台库（/lfs/radio.json），之后以网页增删改为主
