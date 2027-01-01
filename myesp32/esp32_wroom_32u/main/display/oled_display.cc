@@ -63,7 +63,10 @@ bool OledDisplay::Init() {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = I2C_ADDR,
         .scl_speed_hz = 100000,
-        .scl_wait_us = 2,
+        // 必须为 0（用驱动默认 2000us）。写 2 表示 2us 超时，SCL 上任何一点
+        // stretch/上升沿都会触发 TIME_OUT 中断；ESP32 上该中断在 FSM 卡住时会
+        // 不停重触发，把 CPU0 淹在 ISR 里 → Interrupt wdt timeout。
+        .scl_wait_us = 0,
         .flags = { .disable_ack_check = false },
     };
     ret = i2c_master_bus_add_device(bus_handle, &dev_cfg, &i2c_dev_);
