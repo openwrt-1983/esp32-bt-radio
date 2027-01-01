@@ -1,0 +1,96 @@
+#include "audio_codec.h"
+
+#include <esp_log.h>
+#include <esp_heap_caps.h>
+#include <driver/i2s_common.h>
+#include <nvs_flash.h>
+#include <nvs.h>
+
+#define TAG "AudioCodec"
+
+// ESP32-WROOM-32U I2S 引脚（MAX98357A 功放）
+#define I2S_BCLK  GPIO_NUM_26
+#define I2S_LRC   GPIO_NUM_27
+#define I2S_DOUT  GPIO_NUM_25
+
+AudioCodec::AudioCodec() {
+}
+
+AudioCodec::~AudioCodec() {
+    if (tx_handle_) {
+        i2s_del_channel(tx_handle_);
+        tx_handle_ = nullptr;
+    }
+}
+
+void AudioCodec::Start() {
+    nvs_handle_t nvs;
+    if (nvs_open("storage", NVS_READONLY, &nvs) == ESP_OK) {
+        int32_t vol = 0;
+        if (nvs_get_i32(nvs, "vol", &vol) == ESP_OK && vol >= 0 && vol <= 100) {
+            output_volume_ = vol;
+        }
+        nvs_close(nvs);
+    }
+
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_PORT(0), I2S_ROLE_MASTER);
+    chan_cfg.auto_clear = true;
+    ESP_ERROR_CHECK(i2s_new_channel(&chan_cfg, &tx_handle_, nullptr));
+
+    i2s_std_config_t std_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(static_cast<uint32_t>(output_sample_rate_)),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {
+            .mclk = I2S_GPIO_UNUSED,
+            .bclk = I2S_BCLK,
+            .ws = I2S_LRC,
+            .dout = I2S_DOUT,
+            .din = I2S_GPIO_UNUSED,
+            .invert_flags = {},
+        },
+    };
+    ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
+
+    output_enabled_ = true;
+    ESP_LOGI(TAG, "Audio codec started: %dHz stereo, vol=%d%%",
+             output_sample_rate_, output_volume_);
+}
+
+void AudioCodec::OutputData(std::vector<int16_t>& data) {
+    if (!tx_handle_ || !output_enabled_) return;
+
+    std::lock_guard<std::mutex> lock(write_mutex_);
+    if (output_volume_ != 100) {
+        float scale = output_volume_ / 100.0f;
+        for (auto& s : data) {
+            s = (int16_t)(s * scale);
+        }
+    }
+    Write(data.data(), data.size());
+}
+
+void AudioCodec::SetOutputVolume(int volume) {
+    if (volume < 0) volume = 0;
+    if (volume > 100) volume = 100;
+    output_volume_ = volume;
+    ESP_LOGI(TAG, "Set output volume to %d", output_volume_);
+
+    nvs_handle_t nvs;
+    if (nvs_open("storage", NVS_READWRITE, &nvs) == ESP_OK) {
+        nvs_set_i32(nvs, "vol", output_volume_);
+        nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+}
+
+void AudioCodec::SetOutputVolumeLive(int volume) {
+    if (volume < 0) volume = 0;
+    if (volume > 100) volume = 100;
+    output_volume_ = volume;
+}
+
+void AudioCodec::EnableOutput(bool enable) {
+    if (enable == output_enabled_) return;
+    output_enabled_ = enable;
+    ESP_LOGI(TAG, "Set output enable to %s", enable ? "true" : "false");
+}

@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ============================================================================
+#  esp32_wroom_32u 顶层编译脚本（IDF 版）
+#  用法:  ./build.sh           编译 + 输出 + 分发
+#         ./build.sh clean     清理后编译
+#         ./build.sh flash PORT 编译 + 烧录
+# ============================================================================
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$SCRIPT_DIR"
+OUT_DIR="$SCRIPT_DIR/out"
+
+# 向上搜索便携编译环境（env/esp-idf）
+ROOT_DIR="$SCRIPT_DIR"
+while [[ ! -d "$ROOT_DIR/env/esp-idf" ]]; do
+    ROOT_DIR="$(dirname "$ROOT_DIR")"
+    if [[ "$ROOT_DIR" == "/" ]]; then
+        echo "[ERROR] 未找到便携编译环境 env/esp-idf" >&2
+        exit 1
+    fi
+done
+ENV_DIR="$ROOT_DIR/env"
+IDF_PATH="$ENV_DIR/esp-idf"
+export IDF_TOOLS_PATH="$ENV_DIR/.espressif"
+PY312_DIR="$ENV_DIR/python/bin"
+
+export IDF_PATH
+export PATH="$PY312_DIR:$PATH"
+
+# 便携 CMake 优先
+BUNDLED_CMAKE="$ROOT_DIR/build-tools/build-env/cmake/bin"
+if [[ -x "$BUNDLED_CMAKE/cmake" ]]; then
+    export PATH="$BUNDLED_CMAKE:$PATH"
+fi
+
+source "$IDF_PATH/export.sh" 2>/dev/null || true
+if [[ -x "$BUNDLED_CMAKE/cmake" ]]; then
+    export PATH="$BUNDLED_CMAKE:$PATH"
+fi
+if ! command -v idf.py &>/dev/null; then
+    echo "[ERROR] ESP-IDF 激活失败" >&2
+    exit 1
+fi
+
+DIST_DIRS=("/mnt/sdb1/esp32/666" "/mnt/sdc1/xz/esp32-bt-radio")
+FW_NAME="esp32-bt-radio-idf-app-0x10000.bin"
+MERGED_NAME="esp32-bt-radio-idf-full-0x0.bin"
+
+info()  { echo -e "\033[0;32m[INFO]\033[0m $*"; }
+warn()  { echo -e "\033[1;33m[WARN]\033[0m $*"; }
+error() { echo -e "\033[0;31m[ERROR]\033[0m $*"; }
+
+cd "$PROJECT_DIR"
+
+# 清理模式
+if [[ "${1:-}" == "clean" ]]; then
+    info "清理 build 目录..."
+    rm -rf build
+    shift
+fi
+
+# 配置 target
+info "配置 target=esp32 ..."
+idf.py set-target esp32 2>&1 | tail -3
+
+# 编译
+info "编译中..."
+idf.py build 2>&1 | tail -20
+
+BUILD_DIR="$PROJECT_DIR/build"
+FW_SRC="$BUILD_DIR/esp32-bt-radio-idf.bin"
+[[ -f "$FW_SRC" ]] || FW_SRC="$BUILD_DIR/esp32-bt-radio.bin"
+
+if [[ ! -f "$FW_SRC" ]]; then
+    error "固件未生成"
+    exit 1
+fi
+
+# 输出
+info "输出产物 → $OUT_DIR/ ..."
+mkdir -p "$OUT_DIR"
+cp "$FW_SRC" "$OUT_DIR/$FW_NAME"
+
+BOOTLOADER_SRC="$BUILD_DIR/bootloader/bootloader.bin"
+PARTITION_SRC="$BUILD_DIR/partition_table/partition-table.bin"
+LFS_SRC="$BUILD_DIR/littlefs/littlefs.bin"
+[[ -f "$BOOTLOADER_SRC" ]] && cp "$BOOTLOADER_SRC" "$OUT_DIR/esp32-bt-radio-idf-bootloader-0x1000.bin"
+[[ -f "$PARTITION_SRC" ]] && cp "$PARTITION_SRC" "$OUT_DIR/esp32-bt-radio-idf-partition-table-0x8000.bin"
+[[ -f "$LFS_SRC" ]] && cp "$LFS_SRC" "$OUT_DIR/esp32-bt-radio-idf-littlefs-0x3C0000.bin"
+
+# merge_bin
+ESPTOOL=$(command -v esptool.py 2>/dev/null || echo "")
+if [[ -n "$ESPTOOL" && -f "$BOOTLOADER_SRC" && -f "$PARTITION_SRC" ]]; then
+    python3 "$ESPTOOL" --chip esp32 merge_bin -o "$OUT_DIR/$MERGED_NAME" \
+        --flash_mode qio --flash_freq 40m --flash_size 4MB \
+        0x1000 "$BOOTLOADER_SRC" \
+        0x8000 "$PARTITION_SRC" \
+        0x10000 "$FW_SRC" \
+        0x3C0000 "$LFS_SRC" 2>&1 | tail -3
+fi
+
+# 分发
+for dist_dir in "${DIST_DIRS[@]}"; do
+    if [[ ! -d "$dist_dir" ]]; then
+        warn "分发目录不存在，跳过: $dist_dir"
+        continue
+    fi
+    cp "$OUT_DIR/$MERGED_NAME" "$dist_dir/$MERGED_NAME.tmp" 2>/dev/null && mv "$dist_dir/$MERGED_NAME.tmp" "$dist_dir/$MERGED_NAME" 2>/dev/null
+    info "已分发: $dist_dir/$MERGED_NAME"
+done
+
+# 烧录
+if [[ "${1:-}" == "flash" ]]; then
+    PORT="${2:-}"
+    if [[ -z "$PORT" ]]; then
+        error "请指定串口: ./build.sh flash /dev/ttyUSB0"
+        exit 1
+    fi
+    info "烧录到 $PORT ..."
+    python3 "$ESPTOOL" --chip esp32 -p "$PORT" -b 460800 write_flash 0x0 "$OUT_DIR/$MERGED_NAME"
+    info "烧录完成！"
+fi
+
+echo ""
+info "编译完成！"
+info "  输出: $OUT_DIR/"
+info "    1. $FW_NAME"
+info "    2. esp32-bt-radio-idf-bootloader-0x1000.bin"
+info "    3. esp32-bt-radio-idf-partition-table-0x8000.bin"
+info "    4. esp32-bt-radio-idf-littlefs-0x3C0000.bin"
+info "    5. $MERGED_NAME（全量包，一键烧录 0x0）"

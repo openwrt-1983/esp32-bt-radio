@@ -12,3 +12,13 @@ test/host/build/
 *.pem
 signing_key.pem
 tools/.logo_cache/
+
+# ESP32-BT-Radio build artifacts
+myesp32/esp32_wroom_32u/build/
+myesp32/esp32_wroom_32u/managed_components/
+myesp32/esp32_wroom_32u/sdkconfig
+myesp32/esp32_wroom_32u/sdkconfig.old
+myesp32/esp32_wroom_32u/dependencies.lock
+myesp32/esp32_wroom_32u/out/
+myesp32/esp32_wroom_32u/bt_mini/build/
+myesp32/esp32_wroom_32u/bt_mini/.pio/
