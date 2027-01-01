@@ -32,16 +32,16 @@ ESP32-WROOM-32U 开发板板型目录。本项目基于这个版型设计，并�
 | GPIO6~11 | 内部 SPI Flash | 禁止外接 |
 | GPIO1 / GPIO3 | UART0 控制台 | 串口日志 115200 |
 | GPIO0 | BOOT 键 | strapping 脚，低电平有效 |
-| GPIO2 | 板载 LED / PLAY 按键复用 | strapping 脚，低电平点亮 |
+| GPIO2 | 板载蓝灯 LED | strapping 脚，低电平点亮，PWM 调光，不与按键复用 |
 | GPIO12 | MTDI strapping | 上电被拉高会把 Flash 电压切到 1.8 V 导致反复重启（`boot:0x33` / `flash read err, 1000`），外设避开 |
-| GPIO15 | strapping | 已用作 PREV 按键，内部上拉，常态为高 |
+| GPIO15 | strapping | 已用作逆时针按键，内部上拉，常态为高 |
 | GPIO34~39 | 仅输入 | 本项目未占用 |
 
 ---
 
 ## 二、硬件与接线（以板型 `main/` 源码为准）
 
-外设套用最小系统：**0.91" SSD1306 OLED（128×32，I2C 地址 0x3C）+ MAX98357A I2S 功放 + 3 个轻触按键**。
+外设套用最小系统：**0.91" SSD1306 OLED（128×32，I2C 地址 0x3C）+ MAX98357A I2S 功放 + 3 个轻触按键（模拟旋转编码器：逆时针 / 点击 / 顺时针）**。
 
 | 信号 | GPIO | 备注 |
 |------|------|------|
@@ -50,9 +50,10 @@ ESP32-WROOM-32U 开发板板型目录。本项目基于这个版型设计，并�
 | I2S BCLK / SCK | GPIO26 | MAX98357A BCLK |
 | I2S LRC / WS | GPIO27 | MAX98357A LRC |
 | I2S DIN / DOUT | GPIO25 | MAX98357A DIN（I2S 音频数据输出） |
-| 按键 PREV | GPIO15 | 上一台，低电平有效，内部上拉 |
-| 按键 PLAY | GPIO2 | 播放 / 暂停，低电平有效，内部上拉 |
-| 按键 NEXT | GPIO4 | 下一台，低电平有效，内部上拉 |
+| 按键 逆时针（PREV） | GPIO15 | 上一台，低电平有效，内部上拉 |
+| 按键 点击（PLAY） | GPIO4 | 播放 / 暂停，低电平有效，内部上拉 |
+| 按键 顺时针（NEXT） | GPIO16 | 下一台，低电平有效，内部上拉 |
+| 板载蓝灯 LED | GPIO2 | 低电平点亮，LEDC PWM 调光 |
 | BOOT 键 | GPIO0 | 串口下载 / 系统保留 |
 
 - 显示：0.91" OLED 只做 128×32 两行文字显示（电台名 / 播放状态 / 音量），不使用 LVGL，省内存。

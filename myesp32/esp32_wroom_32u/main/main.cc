@@ -40,12 +40,12 @@ static const Station STATIONS[] = {
 };
 static constexpr int NUM_STATIONS = sizeof(STATIONS) / sizeof(STATIONS[0]);
 
-// 按键引脚
-// GPIO2 是板载蓝灯（低电平点亮，PWM 调光），与 PLAY 键复用会打架；
-// 把 GPIO2 让给 LED 常亮指示灯，PLAY 键挪到空闲的 GPIO16（非 strapping、可输入上拉）。
-#define BTN_PREV  GPIO_NUM_15
-#define BTN_PLAY  GPIO_NUM_16
-#define BTN_NEXT  GPIO_NUM_4
+// 按键引脚（3 个轻触按键模拟旋转编码器：逆时针 / 点击 / 顺时针）
+// GPIO2 是板载蓝灯（低电平点亮，PWM 调光），因此按键全部避开 GPIO2。
+// GPIO15 = 逆时针旋转（上一台）；GPIO4 = 点击（播放/暂停）；GPIO16 = 顺时针旋转（下一台）。
+#define BTN_PREV  GPIO_NUM_15   // 逆时针旋转 -> 上一台
+#define BTN_PLAY  GPIO_NUM_4    // 点击 -> 播放/暂停
+#define BTN_NEXT  GPIO_NUM_16   // 顺时针旋转 -> 下一台
 #define LED_GPIO  GPIO_NUM_2
 
 static int current_station = 0;
