@@ -22,3 +22,5 @@ myesp32/esp32_wroom_32u/dependencies.lock
 myesp32/esp32_wroom_32u/out/
 myesp32/esp32_wroom_32u/bt_mini/build/
 myesp32/esp32_wroom_32u/bt_mini/.pio/
+.build/
+managed_components/

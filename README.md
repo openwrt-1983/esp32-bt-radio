@@ -1,91 +1,59 @@
 # ESP32-BT-Radio
 
-ESP32-WROOM-32U 蓝牙收音机固件（纯 ESP-IDF 版）。
+> **源码来由**：上游源码是开源项目 **esp32-radiko-player-pro** —
+> https://github.com/hugochf/esp32-radiko-player-pro
+>
+> 上游是纯 ESP-IDF 的 Radiko / 网络收音机播放器，原版面向 ESP32-S3 板（lcdwiki ES3C28P）。
+> 本仓库**不改上游源码一个字**，只在其根目录新增板型独立文件夹 `myesp32/esp32_wroom_32u/`，
+> 把固件适配到 **ESP32-WROOM-32U**（classic ESP32，4MB Flash，无 PSRAM）这块开发板。
+> 本项目基于这个版型设计，主要就是利用它的**经典蓝牙（Bluetooth Classic / BR/EDR）**：
+> 网络电台推给蓝牙耳机（A2DP Source）、把本机当蓝牙音箱（A2DP Sink）、以及纯本地网络收音机。
+>
+> 本板型固件与全部说明文档**由 AI 生成**。
 
-## 项目说明
+## 版本 / 固件
 
-从零用纯 ESP-IDF 重写，参照 `xiaozhi-esp32-radio/myesp32/aitver-c3-042-oled/` 板级目录的收音机管线（radio_player / m3u8_player / helix_aac_dec 等）直接搬过来，去掉小智对话框架，换芯片配置（ESP32 无 PSRAM）。
+固件发布在 Releases，产物为 4 个固件 + 1 个全量包（烧录地址见文件名）：
 
-sdkconfig.defaults 里 WiFi buffer / TLS / lwIP 裁剪全部落地——这是换纯 IDF 的意义，Arduino 框架下做不到。
+- `esp32-bt-radio-bootloader-0x1000.bin`
+- `esp32-bt-radio-partition-table-0x8000.bin`
+- `esp32-bt-radio-app-0x10000.bin`
+- `esp32-bt-radio-littlefs-0x3C0000.bin`
+- `esp32-bt-radio-full-0x0.bin` — 全量合并包，一键整片烧录 0x0
 
 ## 硬件
 
-- ESP32-WROOM-32U（classic ESP32，520KB SRAM，无 PSRAM，4MB Flash）
+- ESP32-WROOM-32U（classic ESP32，520KB SRAM，无 PSRAM，4MB Flash，U.FL 外接天线）
 - 0.91" SSD1306 OLED 128×32（I2C SDA=GPIO13 / SCL=GPIO14）
 - MAX98357A I2S 功放（DOUT=25 / BCLK=26 / LRC=27）
 - 3 按键（PREV=15 / PLAY=2 / NEXT=4）
 
-## 三种模式
+## 三种模式（主要利用经典蓝牙）
 
-| 模式 | 说明 | 内存压力 |
-|------|------|----------|
-| 0 · 纯 WiFi 收音机 | 本地播放不开蓝牙只开 WiFi | 低，最稳 |
-| 1 · 蓝牙耳机发射 + WiFi | 蓝牙发出声音连耳机收听，同时开 WiFi | 极高 |
-| 2 · 蓝牙音箱接收 | 手机连接它播放音乐，不需要 WiFi | 中 |
+| 模式 | 说明 | 蓝牙 | Wi-Fi |
+|------|------|------|-------|
+| 0 · 纯网络收音机 | 本地播放，蓝牙彻底关掉、内存全留给网络播放 | 关闭 | 需要 |
+| 1 · 蓝牙耳机发射 | 网络电台解码成 PCM，经 A2DP Source 推给蓝牙耳机 | A2DP Source | 需要 |
+| 2 · 蓝牙音箱接收 | 手机连它放音，当蓝牙音箱用 | A2DP Sink | 不需要 |
 
-## 目录结构
+## 板型文件夹（重点）
 
-```
-esp32-bt-radio/
-├── myesp32/
-│   └── esp32_wroom_32u/        ← 板型目录（平铺，和官方源码目录一样）
-│       ├── CMakeLists.txt      ← 项目入口（等价官方 platformio.ini）
-│       ├── main/               ← 源码（等价官方 src/）
-│       │   ├── main.cc         ← 入口：NVS/LittleFS/WiFi/OLED/按键
-│       │   ├── audio/          ← 收音机管线（radio_player/m3u8_player/helix_aac_dec）
-│       │   └── display/        ← SSD1306 128x32 轻量直写
-│       ├── components/         ← 第三方组件（等价官方 src/libraries/）
-│       │   ├── libhelix_aac/   ← Helix AAC 定点解码器
-│       │   ├── libhelix_mp3/   ← Helix MP3 定点解码器
-│       │   └── esp_littlefs/   ← LittleFS 文件系统
-│       ├── data/               ← LittleFS 数据（等价官方 data/）
-│       ├── partitions/         ← 分区表（等价官方 builds/partitions/）
-│       │   └── v2/4m-esp32-wroom-32u.csv
-│       ├── sdkconfig.defaults  ← IDF 配置（等价官方 myoptions.h）
-│       ├── build.sh            ← 增量编译（顶层直接跑）
-│       ├── build_full.sh       ← 全量编译（顶层直接跑）
-│       └── out/                ← 编译产物（app + bootloader + partition + full）
-├── arduino/                    ← S3_Radiko（Arduino 参考）
-├── docs/                       ← 架构文档
-├── tools/                      ← 资源生成工具
-├── test/                       ← 主机单元测试
-└── myesp32/参考资料/           ← 硬件资料与学习笔记
-```
+- **上游源码不动**：根目录 `idf/`、`arduino/`、`docs/`、`tools/`、`test/` 等只读，永不修改。
+- **只改板型独立文件夹**：`myesp32/esp32_wroom_32u/`，自包含完整 ESP-IDF 工程（`CMakeLists.txt`、`main/`、`components/`、`data/`、`partitions/`、`sdkconfig.defaults`、`build.sh`、`全量编译.sh`）。
+- **可单独使用**：把 `esp32_wroom_32u/` 整个复制到任意位置，配好 ESP-IDF 环境直接 `./build.sh` 即可编出固件。
+- **上游大改动时**：只改板型目录里的文件去适配，不改上游源码。
+- 详细说明见 [`myesp32/esp32_wroom_32u/readme.md`](myesp32/esp32_wroom_32u/readme.md)。
 
-目录和官方源码一一对应：main↔src、components↔src/libraries、data↔data、partitions↔builds/partitions、CMakeLists.txt↔platformio.ini、sdkconfig.defaults↔myoptions.h。
-
-## sdkconfig.defaults 内存优化
-
-| 优化项 | 默认值 | 现值 | 省多少 |
-|--------|--------|------|--------|
-| WiFi STATIC_RX | 8/16 | 4 | ~19KB |
-| WiFi DYNAMIC_RX | 32 | 8 | 峰值砍半 |
-| WiFi STATIC_TX | 4 | 2 | ~3KB |
-| TLS OUT 缓冲 | 16K | 4K | ~12KB |
-| lwIP TCP_WND | 5760 | 4096 | ~8KB |
-| 蓝牙动态内存 | 关 | 开 | 腾静态占用 |
-
-## 编译方法
+## 编译
 
 ```bash
 cd myesp32/esp32_wroom_32u
-./build.sh              # 增量编译 + 输出 + 分发
-./build_full.sh        # 全量重编
-./build.sh flash /dev/ttyUSB0  # 编译 + 烧录
+./build.sh                     # 增量编译 + 输出 + 分发
+./全量编译.sh                   # 全量重编
+./build.sh flash /dev/ttyUSB0  # 编译 + 整片烧录 0x0
 ```
 
-- 便携编译环境：`/mnt/sdb1/esp32/env/`（esp-idf v6.1 + python 3.12 + cmake）
-- 产物输出到 `out/`，全量包分发到 `/mnt/sdb1/esp32/666/` 和 `/mnt/sdc1/xz/esp32-bt-radio/`
-- 烧录地址：bootloader 0x1000 / partition 0x8000 / app 0x10000 / full 0x0（整片）
-- LittleFS 分区（lfs, 0x3C0000）首次启动自动格式化，无需预生成镜像
-
-## 源码说明
-
-收音机管线参照 `xiaozhi-esp32-radio/myesp32/aitver-c3-042-oled/` 板级目录对接：
-
-- `radio_player.cc` / `m3u8_player.cc` / `helix_aac_dec.cc` — 直接搬 aitver 板级副本，去掉 `board.h` 依赖，改全局 `g_audio_codec` 指针
-- `audio_codec.h/cc` — 重写，去掉 board.h/settings.h，直接 I2S + NVS 音量
-- `helix_mp3_dec.cc` — ESP32 用 `esp_mp3_dec`（pvmp3），C3 用 Helix HMP3DECODER
-- `libhelix_aac` / `libhelix_mp3` / `esp_littlefs` — 从 aitver `components/` 复制，CMakeLists 改支持 ESP32 目标
+- 编译环境：ESP-IDF v6.1 便携环境（脚本向上自动查找 `env/esp-idf`）。
+- 产物输出到板型目录 `out/`，文件名统一为 `esp32-bt-radio-<用途>-<烧录地址>.bin` 5 件套。
 
 > AI生成
