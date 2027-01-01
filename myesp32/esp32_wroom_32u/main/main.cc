@@ -11,6 +11,7 @@
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 
 #include "audio/audio_codec.h"
 #include "audio/radio_player.h"
@@ -18,6 +19,7 @@
 #include "display/oled_display.h"
 #include "wifi_setup.h"
 #include "wifi_configuration_ap.h"
+#include "wifi_manager.h"
 #include <cstdio>
 #include <string>
 
@@ -157,17 +159,57 @@ static int ui_load_int(const char* key, int def) {
     return static_cast<int>(v);
 }
 
-// 板载蓝灯（GPIO2，低电平点亮，LEDC PWM 调光；默认最亮 255）
+// 板载蓝灯（GPIO2，LEDC PWM 调光；默认最亮 255）
 static int s_led_brightness = 255;
+static bool s_led_on = false;   // 当前闪烁相位是否点亮，由 led_task 维护
+static constexpr uint32_t kLedDutyMax = (1u << 13) - 1;  // 13-bit 满占空比
+
+// 亮度→占空比：滑块调反修正，v=255 最亮、v=0 完全熄灭。
+// 实测本板 GPIO2 LED 在 output_invert=1 下 duty 越小越亮，故反向映射。
+static uint32_t led_duty(int v) {
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    return (255u - static_cast<uint32_t>(v)) * kLedDutyMax / 255;
+}
+
+static void led_write(bool on) {
+    uint32_t duty = on ? led_duty(s_led_brightness) : led_duty(0);
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
 
 static void led_apply_brightness(int v) {
     if (v < 0) v = 0;
     if (v > 255) v = 255;
     s_led_brightness = v;
-    // 13-bit 占空比，output_invert=1：duty 越大越亮，0 完全熄灭
-    uint32_t duty = static_cast<uint32_t>(v) * ((1u << 13) - 1) / 255;
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
-    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    if (s_led_on) led_write(true);  // 亮相位下拖动即时生效，灭相位保持熄灭
+}
+
+// 指示灯三态闪烁：
+//   未联网           ：亮 3s / 灭 3s（周期 6s）
+//   联网、未播放     ：亮 1s / 灭 1s（周期 2s）
+//   播放网络电台/网络播放：亮 500ms / 灭 500ms（周期 1s）
+static void led_task(void* arg) {
+    constexpr uint32_t kStepMs = 50;
+    int last_mode = -1;
+    uint32_t phase_ms = 0;
+    while (true) {
+        bool online = WifiManager::GetInstance().IsConnected();
+        int mode = !online ? 0 : (playing ? 2 : 1);
+        uint32_t period_ms = (mode == 0) ? 6000 : (mode == 1) ? 2000 : 1000;
+        uint32_t on_ms     = (mode == 0) ? 3000 : (mode == 1) ? 1000 : 500;
+        if (mode != last_mode) {
+            phase_ms = 0;   // 状态切换后从亮相位重新开始，便于立刻看出节奏变化
+            last_mode = mode;
+        }
+        bool want_on = phase_ms < on_ms;
+        if (want_on != s_led_on) {
+            s_led_on = want_on;
+            led_write(s_led_on);
+        }
+        phase_ms = (phase_ms + kStepMs) % period_ms;
+        vTaskDelay(pdMS_TO_TICKS(kStepMs));
+    }
 }
 
 static void led_init() {
@@ -187,12 +229,13 @@ static void led_init() {
     ch.duty = 0;
     ch.hpoint = 0;
     ch.sleep_mode = LEDC_SLEEP_MODE_NO_ALIVE_NO_PD;
-    ch.flags.output_invert = 1;   // 低电平点亮：duty 0 = 引脚高 = 熄灭
+    ch.flags.output_invert = 1;
     ESP_ERROR_CHECK(ledc_channel_config(&ch));
 
     s_led_brightness = ui_load_int("led_bright", 255);
-    led_apply_brightness(s_led_brightness);
-    ESP_LOGI(TAG, "LED init: GPIO2 PWM brightness=%d", s_led_brightness);
+    led_write(false);   // 初始灭，由 led_task 按网络/播放状态点亮
+    xTaskCreate(led_task, "led_blink", 2048, nullptr, 2, nullptr);
+    ESP_LOGI(TAG, "LED init: GPIO2 PWM brightness=%d (3s/1s/500ms blink)", s_led_brightness);
 }
 
 // 首次启动：把内置 4 个电台写进网页电台库（/lfs/radio.json），之后以网页增删改为主
