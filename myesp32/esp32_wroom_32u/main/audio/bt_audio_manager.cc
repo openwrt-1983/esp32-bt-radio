@@ -639,6 +639,7 @@ bool InitBtStack() {
         SetError("bt controller enable failed");
         return false;
     }
+    ESP_LOGI(TAG, "BT controller up, free_heap=%u", (unsigned)esp_get_free_heap_size());
     esp_bluedroid_config_t bcfg = BT_BLUEDROID_INIT_CONFIG_DEFAULT();
     bcfg.ssp_en = true;
     err = esp_bluedroid_init_with_cfg(&bcfg);
@@ -647,12 +648,14 @@ bool InitBtStack() {
         SetError("bluedroid init failed");
         return false;
     }
+    ESP_LOGI(TAG, "Bluedroid init done, free_heap=%u", (unsigned)esp_get_free_heap_size());
     err = esp_bluedroid_enable();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "bluedroid enable failed: %s", esp_err_to_name(err));
         SetError("bluedroid enable failed");
         return false;
     }
+    ESP_LOGI(TAG, "Bluedroid enabled, free_heap=%u", (unsigned)esp_get_free_heap_size());
 
     esp_bt_gap_register_callback(GapCallback);
     esp_a2d_register_callback(A2dCallback);
@@ -784,7 +787,8 @@ void HandleProfState(uint8_t arg) {
         } else if (s_cur_role == ROLE_SOURCE) {
             esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
         }
-        ESP_LOGI(TAG, "A2DP profile ready (role=%d)", s_cur_role);
+        ESP_LOGI(TAG, "A2DP profile ready (role=%d), free_heap=%u", s_cur_role,
+                 (unsigned)esp_get_free_heap_size());
     } else {
         s_role_state = RS_NONE;
         s_cur_role = ROLE_OFF;
