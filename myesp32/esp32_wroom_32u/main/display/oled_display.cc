@@ -133,7 +133,7 @@ bool OledDisplay::Init() {
     Flush();                                  // 清掉上电随机 GDDRAM 再开显示
     esp_lcd_panel_disp_on_off(panel_, true);
     initialized_ = true;
-    SendCmd(0x81, (const uint8_t[]){ (uint8_t)contrast_ }, 1);  // 对比度
+    SetContrast(contrast_);  // 对比度（走 gamma 映射）
     if (flip_) {
         if (esp_lcd_panel_mirror(panel_, true, true) != ESP_OK) {
             SendCmd(0xA0);
@@ -209,7 +209,12 @@ void OledDisplay::SetContrast(int value) {
     std::lock_guard<std::mutex> lock(mutex_);
     contrast_ = value;
     if (!initialized_) return;
-    SendCmd(0x81, (const uint8_t[]){ (uint8_t)contrast_ }, 1);
+    // SSD1306 0x81 对比度在 128x32 小屏高段（约 150~255）肉眼差异极小，
+    // 线性直写滑块值会让人觉得「拖了没效果」。对齐 ehradio-cn 做 gamma 3.0
+    // 映射：contrast = level³ / 255²，中段变化明显，255 仍最亮、0 仍黑屏。
+    uint32_t v = static_cast<uint32_t>(value) * value * value / (255u * 255u);
+    uint8_t contrast = static_cast<uint8_t>(v > 255u ? 255u : v);
+    SendCmd(0x81, &contrast, 1);
 }
 
 void OledDisplay::SetFlip(int flip) {
