@@ -88,12 +88,11 @@ bool OledDisplay::Init() {
     esp_err_t probe = i2c_master_probe(bus_handle, I2C_ADDR, 200);
     ESP_LOGI(TAG, "probe 0x%02X: %s", I2C_ADDR, probe == ESP_OK ? "ACK" : "NO ACK");
 
-    // panel IO：与上游 InitializeSsd1306Display() 一致（dc_bit_offset=6）。
-    // 速率 400k→200k：内部弱上拉(~45kΩ)+杜邦线电容下，400kHz 边沿变缓易误码，
-    // 误码字节写进显存即随机雪花（两版驱动都雪花时的共同因素）。200k 仍够流畅。
+    // panel IO：与上游 ehradio-cn 本板 InitializeSsd1306Display() 完全一致（dc_bit_offset=6）。
+    // 速率 400kHz：参考工程在同一块板/同引脚/同内部上拉下 400k 显示正常，无需降速。
     esp_lcd_panel_io_i2c_config_t io_cfg = {};
     io_cfg.dev_addr = I2C_ADDR;
-    io_cfg.scl_speed_hz = 200 * 1000;
+    io_cfg.scl_speed_hz = 400 * 1000;
     io_cfg.control_phase_bytes = 1;
     io_cfg.dc_bit_offset = 6;
     io_cfg.lcd_cmd_bits = 8;
@@ -153,6 +152,19 @@ void OledDisplay::SendCmd(uint8_t cmd, const uint8_t* param, size_t param_len) {
 
 void OledDisplay::Flush() {
     if (!panel_) return;
+    // 对齐 ehradio-cn（LVGL）的行为：内容没变就不往屏上写，避免高频整帧重写。
+    // 但每隔几次强制重发一帧（≈2.5s），万一总线上偶发误码弄脏显存也能自愈；
+    // 上一次传输失败后也强制重发。
+    static uint8_t last[128 * 32 / 8];
+    static int skip_cnt = 0;
+    static int last_err_snapshot = 0;
+    static bool first_flush = true;
+    bool force = first_flush || (skip_cnt >= 5) || (s_oled_tx_err != last_err_snapshot);
+    if (!force && memcmp(last, buffer_, sizeof(buffer_)) == 0) return;
+    first_flush = false;
+    skip_cnt = 0;
+    last_err_snapshot = s_oled_tx_err;
+
     // 官方驱动按 y 窗口自动换算页区间并逐页下发（带页/列地址命令）
     esp_err_t ret = esp_lcd_panel_draw_bitmap(panel_, 0, 0, 128, 32, buffer_);
     if (ret != ESP_OK) {
@@ -161,6 +173,7 @@ void OledDisplay::Flush() {
         OledTxDiag("flush-retry", esp_lcd_panel_draw_bitmap(panel_, 0, 0, 128, 32, buffer_));
     }
     OledTxDiag("flush", ret);
+    memcpy(last, buffer_, sizeof(buffer_));
 }
 
 void OledDisplay::DrawChar(int x, int y, char ch, bool invert) {
