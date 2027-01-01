@@ -4069,11 +4069,16 @@ btDevices = dv.bonded.filter(d => d && d.mac);
 }
 } catch (e) {}
 // 高级设置：OTA / 睡眠 / Tavily / Firecrawl / WiFi 等全部分组、全部字段逐条导出
+// 本板固件裁剪掉了 /advanced/config 接口（返回 404/空体）：拿不到就跳过 [高级] 段，不再整体失败
 const advancedLines = [];
+let groups = null;
+try {
 const advResp = await fetch('/advanced/config?lang=zh-CN', { cache: 'no-store' });
-if (!advResp.ok) throw new Error('读取高级设置失败 HTTP ' + advResp.status);
-const groups = await advResp.json();
-if (!Array.isArray(groups)) throw new Error('高级设置返回格式异常');
+if (advResp.ok) {
+const parsed = await advResp.json();
+if (Array.isArray(parsed)) groups = parsed;
+}
+} catch (e) {}
 let secrets = {};
 let secretsLoaded = false;
 try {
@@ -4084,7 +4089,7 @@ secretsLoaded = true;
 }
 } catch (e) {}
 const secretKeys = { tavily: 'tavily_api_key', firecrawl: 'firecrawl_key' };
-for (const group of groups) {
+for (const group of (groups || [])) {
 const values = group.values || {};
 for (const field of (group.fields || [])) {
 let value = values[field.id];
@@ -4110,7 +4115,6 @@ value = secrets[secretKeys[group.id]] || '';
 advancedLines.push(group.id + '.' + field.id + '=' + value);
 }
 }
-if (!advancedLines.length) throw new Error('高级设置为空');
 const lines = [
 '# esp32-bt-radio 配置文件',
 '# 导出时间：' + new Date().toLocaleString(),
@@ -4121,6 +4125,8 @@ const lines = [
 '# [高级] 段为 分组.字段=值，下拉项只导出数字（如 wifi.max_tx_power=20）',
 '# [音量] volume=0-100（只写数字，0 静音，100 最大，如 60）',
 '# [蓝牙] mode=0/1/2；last=最近连接的设备 MAC；device=MAC=名称（每行一台，导入后自动回连）',
+'',
+...(groups ? [] : ['# 注：本机固件未启用高级设置接口，[高级] 段为空属正常']),
 '',
 '[网络]',
 ...wifiLines,
@@ -4233,12 +4239,13 @@ if (!settingLines.length) return true;
 let groups = [];
 try {
 const resp = await fetch('/advanced/config?lang=zh-CN', { cache: 'no-store' });
-if (!resp.ok) return false;
+// 本板固件裁剪掉了高级设置接口：跳过该段，不阻塞整份配置导入
+if (!resp.ok) return true;
 groups = await resp.json();
+if (!Array.isArray(groups)) return true;
 } catch (e) {
-return false;
+return true;
 }
-if (!Array.isArray(groups)) return false;
 const byGroup = {};
 for (const line of settingLines) {
 const pair = splitConfigPair(line);
