@@ -114,6 +114,22 @@ ensure_sdkconfig_unset() {
     fi
 }
 
+# 补丁 Bluedroid A2DP Source 发送队列深度：IDF 写死 27 包 × 4112B ≈ 111KB 峰值内部堆，
+# 经典 ESP32 上蓝牙发射 + WiFi 拉流并存必然把堆吃穿（free 掉到 <1KB、SBC malloc 4112 刷屏）。
+# 钉到 6 包 ≈ 24KB（约 540ms 缓冲，听感无差异）。幂等：已补丁则跳过。
+# 注意：env/esp-idf 是共享便携环境，但经典蓝牙 A2DP Source 只有本工程编译，不影响其他工程。
+patch_btc_source_queue() {
+    local rel="components/bt/host/bluedroid/btc/profile/std/a2dp"
+    for f in "$IDF_PATH/$rel/btc_a2dp_source.c" "$IDF_PATH/$rel/btc_a2dp_source_ext_codec.c"; do
+        [[ -f "$f" ]] || { warn "未找到 $f，跳过 TX 队列补丁"; continue; }
+        if grep -q "MAX_OUTPUT_A2DP_SRC_FRAME_QUEUE_SZ[[:space:]]*(27)" "$f"; then
+            sed -i 's/\(#define MAX_OUTPUT_A2DP_SRC_FRAME_QUEUE_SZ[[:space:]]*\)(27)/\1(6)/' "$f"
+            info "补丁: $(basename "$f") A2DP TX 队列 27 -> 6（省约 86KB 峰值堆）"
+        fi
+    done
+}
+patch_btc_source_queue
+
 # 配置 target：只在首次或配置不完整时执行。
 # IDF 6.1 新构建系统不生成 build/CMakeCache.txt，已配置的构建目录里有 build.ninja。
 # 每次重复 set-target 会因找不到 CMakeCache.txt 而拒绝清理 build 目录并直接报错退出，
