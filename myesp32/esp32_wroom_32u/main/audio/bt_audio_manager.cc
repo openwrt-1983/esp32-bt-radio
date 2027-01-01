@@ -81,7 +81,7 @@ void BtModeSave(int mode) {
 
 // ---------------------------------------------------------------- 常量
 constexpr int kSinkRingSize = 4096;    // 8192 B，48 kHz 立体声约 43 ms（int16 计数）
-constexpr int kSrcRingSize = 4096;     // 8192 B，48 kHz 单声道约 85 ms
+constexpr int kSrcRingSize = 2048;     // 4096 B，48 kHz 单声道约 43 ms（只按 mode1 分配）
 constexpr int kSinkChunk = 240;        // 每次写 I2S 的帧数（240 帧 = 5 ms @48k，480 个 int16）
 constexpr int kMaxDevices = 24;
 constexpr int kMaxNameLen = 48;
@@ -1274,14 +1274,22 @@ void BtAudioStart() {
         return;
     }
 
-    s_sink_ring = static_cast<int16_t*>(malloc(kSinkRingSize * sizeof(int16_t)));
-    s_src_ring = static_cast<int16_t*>(malloc(kSrcRingSize * sizeof(int16_t)));
-    if (!s_sink_ring || !s_src_ring) {
-        ESP_LOGE(TAG, "Audio ring alloc failed");
-        if (s_sink_ring) { free(s_sink_ring); s_sink_ring = nullptr; }
-        if (s_src_ring) { free(s_src_ring); s_src_ring = nullptr; }
-        s_started.store(false);
-        return;
+    // 按角色只分配实际用到的音频环形缓冲：发射(mode1)只要 src 环，音箱(mode2)只要 sink 环。
+    // 以前两个 8KB 环无条件同时 malloc，白占 8~12KB 内部堆，给电台播放（无 PSRAM）添堵。
+    if (saved == 1) {
+        s_src_ring = static_cast<int16_t*>(malloc(kSrcRingSize * sizeof(int16_t)));
+        if (!s_src_ring) {
+            ESP_LOGE(TAG, "Src audio ring alloc failed (%d B)", (int)(kSrcRingSize * sizeof(int16_t)));
+            s_started.store(false);
+            return;
+        }
+    } else if (saved == 2) {
+        s_sink_ring = static_cast<int16_t*>(malloc(kSinkRingSize * sizeof(int16_t)));
+        if (!s_sink_ring) {
+            ESP_LOGE(TAG, "Sink audio ring alloc failed (%d B)", (int)(kSinkRingSize * sizeof(int16_t)));
+            s_started.store(false);
+            return;
+        }
     }
 
     AudioCodec::SetOutputHook(AudioOutputHook);
@@ -1291,8 +1299,11 @@ void BtAudioStart() {
         ESP_LOGE(TAG, "Event queue create failed");
         return;
     }
-    xTaskCreate(BtWorkerTask, "bt_mgr", 4096, nullptr, 4, &s_bt_task);
-    xTaskCreate(SinkOutputTask, "bt_sink", 4096, nullptr, 5, &s_sink_task);
+    // bt_mgr 栈 4096→3584（只跑事件循环/协议栈回调）；bt_sink 仅音箱模式需要，栈 3072
+    xTaskCreate(BtWorkerTask, "bt_mgr", 3584, nullptr, 4, &s_bt_task);
+    if (saved == 2) {
+        xTaskCreate(SinkOutputTask, "bt_sink", 3072, nullptr, 5, &s_sink_task);
+    }
 
     s_want_mode.store(saved);
     PostEvent(EV_SET_MODE, static_cast<uint8_t>(saved));

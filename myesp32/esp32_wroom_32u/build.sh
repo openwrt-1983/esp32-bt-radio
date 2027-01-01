@@ -104,6 +104,16 @@ ensure_sdkconfig() {
     fi
 }
 
+# 把旧 sdkconfig 里的某项关掉（bool 项必须是 "# KEY is not set" 形式）
+ensure_sdkconfig_unset() {
+    local key="$1" file="$BUILD_PROJECT/sdkconfig"
+    [[ -f "$file" ]] || return 0
+    if grep -q "^${key}=" "$file"; then
+        sed -i "s|^${key}=.*|# ${key} is not set|" "$file"
+        info "sdkconfig: ${key} -> (unset)"
+    fi
+}
+
 # 配置 target：只在首次或配置不完整时执行。
 # IDF 6.1 新构建系统不生成 build/CMakeCache.txt，已配置的构建目录里有 build.ninja。
 # 每次重复 set-target 会因找不到 CMakeCache.txt 而拒绝清理 build 目录并直接报错退出，
@@ -120,6 +130,14 @@ fi
 
 # 编译（失败时把日志末尾打出来，方便定位）
 ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 16
+# 蓝牙协议栈省内存（老构建目录沿用旧 sdkconfig 时也要钉住）
+ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN 1
+ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN 0
+ensure_sdkconfig CONFIG_BT_ALARM_MAX_NUM 24
+ensure_sdkconfig CONFIG_BT_BTU_TASK_STACK_SIZE 3584
+ensure_sdkconfig CONFIG_BT_BTC_TASK_STACK_SIZE 2560
+ensure_sdkconfig_unset CONFIG_BT_AVRCP_CT_COVER_ART_ENABLED
+ensure_sdkconfig_unset CONFIG_BT_GOEPC_ENABLED
 
 info "编译中..."
 if ! idf.py build > "$BUILD_PROJECT/build.log" 2>&1; then
