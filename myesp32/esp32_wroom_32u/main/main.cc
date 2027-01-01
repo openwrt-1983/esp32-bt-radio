@@ -3,6 +3,7 @@
 #include <nvs.h>
 #include <nvs_flash.h>
 #include <driver/gpio.h>
+#include <driver/ledc.h>
 #include <esp_event.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -37,9 +38,12 @@ static const Station STATIONS[] = {
 static constexpr int NUM_STATIONS = sizeof(STATIONS) / sizeof(STATIONS[0]);
 
 // 按键引脚
+// GPIO2 是板载蓝灯（低电平点亮，PWM 调光），与 PLAY 键复用会打架；
+// 把 GPIO2 让给 LED 常亮指示灯，PLAY 键挪到空闲的 GPIO16（非 strapping、可输入上拉）。
 #define BTN_PREV  GPIO_NUM_15
-#define BTN_PLAY  GPIO_NUM_2
+#define BTN_PLAY  GPIO_NUM_16
 #define BTN_NEXT  GPIO_NUM_4
+#define LED_GPIO  GPIO_NUM_2
 
 static int current_station = 0;
 static bool playing = false;
@@ -153,6 +157,44 @@ static int ui_load_int(const char* key, int def) {
     return static_cast<int>(v);
 }
 
+// 板载蓝灯（GPIO2，低电平点亮，LEDC PWM 调光；默认最亮 255）
+static int s_led_brightness = 255;
+
+static void led_apply_brightness(int v) {
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    s_led_brightness = v;
+    // 13-bit 占空比，output_invert=1：duty 越大越亮，0 完全熄灭
+    uint32_t duty = static_cast<uint32_t>(v) * ((1u << 13) - 1) / 255;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
+
+static void led_init() {
+    ledc_timer_config_t timer = {};
+    timer.speed_mode = LEDC_LOW_SPEED_MODE;
+    timer.duty_resolution = LEDC_TIMER_13_BIT;
+    timer.timer_num = LEDC_TIMER_0;
+    timer.freq_hz = 4000;
+    timer.clk_cfg = LEDC_AUTO_CLK;
+    ESP_ERROR_CHECK(ledc_timer_config(&timer));
+
+    ledc_channel_config_t ch = {};
+    ch.gpio_num = LED_GPIO;
+    ch.speed_mode = LEDC_LOW_SPEED_MODE;
+    ch.channel = LEDC_CHANNEL_0;
+    ch.timer_sel = LEDC_TIMER_0;
+    ch.duty = 0;
+    ch.hpoint = 0;
+    ch.sleep_mode = LEDC_SLEEP_MODE_NO_ALIVE_NO_PD;
+    ch.flags.output_invert = 1;   // 低电平点亮：duty 0 = 引脚高 = 熄灭
+    ESP_ERROR_CHECK(ledc_channel_config(&ch));
+
+    s_led_brightness = ui_load_int("led_bright", 255);
+    led_apply_brightness(s_led_brightness);
+    ESP_LOGI(TAG, "LED init: GPIO2 PWM brightness=%d", s_led_brightness);
+}
+
 // 首次启动：把内置 4 个电台写进网页电台库（/lfs/radio.json），之后以网页增删改为主
 static void seed_radio_json_if_missing() {
     FILE* f = fopen("/lfs/radio.json", "r");
@@ -238,6 +280,14 @@ static void web_control_init() {
         },
         []() { return s_flip; });
 
+    // 板载 LED 亮度（0..255，默认最亮，拖动即时生效并保存）
+    WifiConfigurationAp::SetLedBrightnessCallbacks(
+        [](int v) {
+            led_apply_brightness(v);
+            if (WifiConfigurationAp::PersistRequested()) ui_save_int("led_bright", s_led_brightness);
+        },
+        []() { return s_led_brightness; });
+
     // 状态页设备状态
     WifiConfigurationAp::SetDeviceStateGetter([]() -> std::string {
         if (!playing) return "idle";
@@ -284,6 +334,9 @@ extern "C" void app_main(void) {
     } else {
         ESP_LOGE(TAG, "OLED init failed");
     }
+
+    // 板载 LED（必须在 web_control_init 注册回调前初始化）
+    led_init();
 
     // AudioCodec（必须在联网回调可能触发前启动）
     static WroomAudioCodec codec;
