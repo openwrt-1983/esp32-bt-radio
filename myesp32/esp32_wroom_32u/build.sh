@@ -88,13 +88,28 @@ if [[ ! -L "$MC_LINK" ]]; then
     info "managed_components 软链接 → $MC_REAL"
 fi
 
-# 配置 target
-info "配置 target=esp32 ..."
-idf.py set-target esp32 2>&1 | tail -3
+# 配置 target：只在首次或配置不完整时执行。
+# IDF 6.1 新构建系统不生成 build/CMakeCache.txt，已配置的构建目录里有 build.ninja。
+# 每次重复 set-target 会因找不到 CMakeCache.txt 而拒绝清理 build 目录并直接报错退出，
+# 所以这里用 build.ninja 判断：已配置就直接增量编译。
+if [[ ! -f "$BUILD_PROJECT/build/build.ninja" || ! -f "$BUILD_PROJECT/sdkconfig" ]]; then
+    if [[ -d "$BUILD_PROJECT/build" ]]; then
+        info "构建目录不完整，清理后重新配置 target=esp32 ..."
+        rm -rf "$BUILD_PROJECT/build"
+    else
+        info "配置 target=esp32 ..."
+    fi
+    idf.py set-target esp32 2>&1 | tail -3
+fi
 
-# 编译
+# 编译（失败时把日志末尾打出来，方便定位）
 info "编译中..."
-idf.py build 2>&1 | tail -20
+if ! idf.py build > "$BUILD_PROJECT/build.log" 2>&1; then
+    error "编译失败，日志末尾："
+    tail -40 "$BUILD_PROJECT/build.log" >&2
+    exit 1
+fi
+tail -5 "$BUILD_PROJECT/build.log"
 
 BUILD_DIR="$BUILD_PROJECT/build"
 FW_SRC="$BUILD_DIR/esp32-bt-radio-idf.bin"
