@@ -1508,6 +1508,14 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 </div>
 <div id="bt-device-list"></div>
 </div>
+<div class="section" id="bt-gain-section" style="display:none">
+<h4 data-lang="bt_gain_title">发射增益</h4>
+<p class="config-note" data-lang="bt_gain_note">发给蓝牙耳机的音量增益（0.25×–4.00×，默认 1.00×），拖动立即生效并自动保存；耳机自己的音量键也可直接调音量。增益过大时会自动软限幅防破音。</p>
+<div class="brightness-row">
+<input type="range" id="bt-gain" min="25" max="400" step="5" value="100">
+<span id="bt-gain-num">1.00×</span>
+</div>
+</div>
 <div class="section" id="bt-sink-section" style="display:none">
 <h4 data-lang="bt_sink_title">作为蓝牙音箱使用</h4>
 <p class="config-note" data-lang="bt_sink_note">在手机或电脑的蓝牙设置里搜索并连接上面的「本机蓝牙名」，连接成功后本机喇叭会播放对方的声音（支持 AVRCP 播放控制）。搜索本机名请用手机/电脑端，本页面不提供搜索。</p>
@@ -1968,6 +1976,8 @@ bt_restarting: 'Mode saved, device is restarting…',
 bt_mode_off: 'Off',
 bt_mode_source: 'Transmitter (radio → Bluetooth headphone/speaker)',
 bt_mode_sink: 'Speaker (phone/PC connects here)',
+bt_gain_title: 'Transmitter gain',
+bt_gain_note: 'Volume gain of the audio sent to the Bluetooth headphone (0.25x-4.00x, default 1.00x). Drag to change immediately; saved automatically. The headphone volume keys also work. Soft limiting prevents clipping at high gain.',
 bt_status_title: 'Connection',
 bt_st_role: 'Current role',
 bt_st_peer: 'Connected device',
@@ -2845,6 +2855,8 @@ bt_restarting: '模式已保存，设备正在重启…',
 bt_mode_off: '关闭蓝牙',
 bt_mode_source: '蓝牙发射（网络电台→蓝牙耳机/音箱）',
 bt_mode_sink: '蓝牙音箱（手机/电脑连本机）',
+bt_gain_title: '发射增益',
+bt_gain_note: '发给蓝牙耳机的音量增益（0.25×–4.00×，默认 1.00×），拖动立即生效并自动保存；耳机自己的音量键也可直接调音量。增益过大时会自动软限幅防破音。',
 bt_status_title: '连接状态',
 bt_st_role: '当前角色',
 bt_st_peer: '已连接设备',
@@ -3338,6 +3350,14 @@ else modeState.textContent = translate('bt_mode_ready_hint');
 }
 const srcSection = document.getElementById('bt-source-section');
 if (srcSection) srcSection.style.display = (mode === 1) ? '' : 'none';
+const gainSection = document.getElementById('bt-gain-section');
+if (gainSection) gainSection.style.display = (mode === 1) ? '' : 'none';
+const gainSlider = document.getElementById('bt-gain');
+if (gainSlider && typeof st.tx_gain === 'number' && document.activeElement !== gainSlider) {
+gainSlider.value = st.tx_gain;
+const gn = document.getElementById('bt-gain-num');
+if (gn) gn.textContent = (st.tx_gain / 100).toFixed(2) + '×';
+}
 const sinkSection = document.getElementById('bt-sink-section');
 if (sinkSection) sinkSection.style.display = (mode === 2) ? '' : 'none';
 const scanBtn = document.getElementById('bt-scan-btn');
@@ -4045,11 +4065,13 @@ if (data && typeof data.value === 'number') screenOffMin = data.value;
 let btMode = null;
 let btDevices = [];
 let btLastMac = '';
+let btGain = null;
 try {
 const st = await fetch('/bt/status', { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
 if (st && typeof st.mode === 'number') {
 btMode = st.mode;
 btLastMac = (st.peer_mac && st.peer_mac.length) ? st.peer_mac : '';
+btGain = (typeof st.tx_gain === 'number') ? st.tx_gain : null;
 }
 const dv = await fetch('/bt/devices', { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
 if (dv && Array.isArray(dv.bonded)) {
@@ -4071,6 +4093,7 @@ const lines = [
 '',
 '[蓝牙]',
 ...(btMode !== null ? ['mode=' + btMode] : []),
+...(btGain ? ['gain=' + btGain] : []),
 ...(btLastMac ? ['last=' + btLastMac] : []),
 ...btDevices.map(d => 'device=' + d.mac + '=' + (d.name || '')),
 '',
@@ -4456,6 +4479,7 @@ return;
 if (btLines.length) {
 let btMode = null;
 let btLast = '';
+let btGain = null;
 const btDevices = [];
 for (const l of btLines) {
 const p = splitConfigPair(l);
@@ -4463,6 +4487,9 @@ if (!p) continue;
 if (p[0] === 'mode') {
 const v = parseInt(p[1], 10);
 if (v >= 0 && v <= 2) btMode = v;
+} else if (p[0] === 'gain') {
+const v = parseInt(p[1], 10);
+if (v >= 25 && v <= 400) btGain = v;
 } else if (p[0] === 'last') {
 btLast = p[1].trim();
 } else if (p[0] === 'device') {
@@ -4470,9 +4497,9 @@ const q = splitConfigPair(p[1]);
 if (q && q[0]) btDevices.push({ mac: q[0].trim(), name: (q[1] || '').trim() });
 }
 }
-if (btMode !== null || btDevices.length || btLast) {
+if (btMode !== null || btDevices.length || btLast || btGain) {
 try {
-await postJsonChecked('/bt/import', { mode: btMode, last_mac: btLast, devices: btDevices });
+await postJsonChecked('/bt/import', { mode: btMode, last_mac: btLast, devices: btDevices, gain: btGain });
 } catch (e) {
 feedback.textContent = '导入未完成（蓝牙设备保存失败）：' + e.message + '，已取消重启，请重试';
 return;
@@ -5688,6 +5715,24 @@ renderPodcastStations();
 renderPodcastFavorites();
 document.getElementById('radio-search').addEventListener('input', () => searchDebounced(searchStations));
 document.getElementById('config-export').addEventListener('click', exportConfig);
+
+// 蓝牙发射增益滑条：拖动即时预览数值，停止 300ms 后 POST /bt/gain 保存（NVS）
+(function () {
+const slider = document.getElementById('bt-gain');
+if (!slider) return;
+const num = document.getElementById('bt-gain-num');
+let t = null;
+slider.addEventListener('input', () => {
+const v = parseInt(slider.value, 10);
+if (num) num.textContent = (v / 100).toFixed(2) + '×';
+clearTimeout(t);
+t = setTimeout(async () => {
+try {
+await fetch('/bt/gain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: v }) });
+} catch (e) {}
+}, 300);
+});
+})();
 document.getElementById('config-import-btn').addEventListener('click', () => {
 const f = document.getElementById('config-import-file');
 if (f.files && f.files[0]) importConfig(f.files[0]);

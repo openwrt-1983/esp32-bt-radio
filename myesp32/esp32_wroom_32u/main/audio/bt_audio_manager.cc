@@ -41,6 +41,7 @@
 #include "cJSON.h"
 #include "esp_gap_bt_api.h"
 #include "esp_a2dp_api.h"
+#include "esp_avrc_api.h"
 
 #include <nvs.h>
 #include "audio_codec.h"
@@ -78,6 +79,45 @@ void BtModeSave(int mode) {
         nvs_commit(h);
         nvs_close(h);
     }
+}
+
+// 蓝牙发射增益（百分比 25~400，100 = 1.0× = 0dB，存 NVS bt/gain）
+// 与耳机侧 AVRCP 绝对音量（0~127，耳机音量键上报）相乘作为最终 PCM 增益。
+std::atomic<int> s_tx_gain{100};
+std::atomic<int> s_avrc_vol{127};
+
+int BtGainLoad() {
+    nvs_handle_t h;
+    int32_t v = 100;
+    if (nvs_open("bt", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_i32(h, "gain", &v) != ESP_OK) v = 100;
+        nvs_close(h);
+    }
+    if (v < 25 || v > 400) v = 100;
+    return static_cast<int>(v);
+}
+
+void BtGainSave(int percent) {
+    nvs_handle_t h;
+    if (nvs_open("bt", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_i32(h, "gain", percent);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+// 增益后的软限幅：峰值越过 0.75 满幅才进入 tanh 平滑压顶，避免硬削顶的"咔"声
+static inline int16_t GainClip(float x) {
+    constexpr float kLim = 24576.0f;              // 0.75 × 32768
+    constexpr float kRange = 32767.0f - kLim;
+    if (x > kLim) {
+        x = kLim + kRange * tanhf((x - kLim) / kRange * 1.5708f);
+    } else if (x < -kLim) {
+        x = -kLim - kRange * tanhf((-x - kLim) / kRange * 1.5708f);
+    }
+    if (x > 32767.0f) x = 32767.0f;
+    if (x < -32768.0f) x = -32768.0f;
+    return static_cast<int16_t>(x);
 }
 
 // ---------------------------------------------------------------- 常量
@@ -688,7 +728,10 @@ int32_t SourceDataCallback(uint8_t* buf, int32_t len) {
             s_src_cur = SrcNextSample();
         }
         float v = s_src_prev + (s_src_cur - s_src_prev) * s_src_t;
-        int16_t s = Clamp16(v);
+        // 最终增益 = 用户发射增益 × 耳机侧 AVRCP 绝对音量（耳机音量键上报，默认满格）
+        v *= s_tx_gain.load(std::memory_order_relaxed) / 100.0f;
+        v *= s_avrc_vol.load(std::memory_order_relaxed) / 127.0f;
+        int16_t s = GainClip(v);
         out[2 * i] = s;
         out[2 * i + 1] = s;
         s_src_t += step;
@@ -771,6 +814,26 @@ void SetPeerInfo(bool connected, const uint8_t* bda) {
     }
 }
 
+// AVRCP TG：接收耳机/音箱侧的绝对音量命令（音量键、连接时音量同步）。
+// 音量 0~127 直接作为发射 PCM 的乘数之一，耳机上按音量加减立即改变音量。
+static void AvrcTgCallback(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t* param) {
+    if (event == ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT) {
+        int vol = param->set_abs_vol.volume;
+        s_avrc_vol.store(vol, std::memory_order_relaxed);
+        ESP_LOGI(TAG, "AVRC absolute volume: %d%%", vol * 100 / 127);
+        esp_avrc_rn_param_t rn = {};
+        rn.volume = static_cast<uint8_t>(vol);
+        esp_avrc_tg_send_rn_rsp(ESP_AVRC_RN_VOLUME_CHANGE, ESP_AVRC_RN_RSP_CHANGED, &rn);
+    } else if (event == ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT) {
+        if (param->reg_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
+            // 应答 INTERIM（携带当前音量），耳机才知道音量同步已注册
+            esp_avrc_rn_param_t rn = {};
+            rn.volume = static_cast<uint8_t>(s_avrc_vol.load(std::memory_order_relaxed));
+            esp_avrc_tg_send_rn_rsp(ESP_AVRC_RN_VOLUME_CHANGE, ESP_AVRC_RN_RSP_INTERIM, &rn);
+        }
+    }
+}
+
 bool InitBtStack() {
     if (s_stack_inited) return true;
     (void)esp_bt_controller_mem_release(ESP_BT_MODE_BLE);   // 只用经典蓝牙，释放 BLE 内存
@@ -807,6 +870,9 @@ bool InitBtStack() {
 
     esp_bt_gap_register_callback(GapCallback);
     esp_a2d_register_callback(A2dCallback);
+    // AVRCP TG（音量同步）：须在 A2DP profile init 之前初始化
+    esp_avrc_tg_register_callback(AvrcTgCallback);
+    esp_avrc_tg_init();
 
     esp_bt_sp_param_t sp = ESP_BT_SP_IOCAP_MODE;
     esp_bt_io_cap_t iocap = ESP_BT_IO_CAP_NONE;   // Just Works，自动配对
@@ -1405,6 +1471,8 @@ int BuildStatusJson(char* buf, int cap) {
     j.addStr(snap.local_name);
     j.add(",\"error\":");
     j.addStr(snap.last_error);
+    j.addf(",\"tx_gain\":%d,\"avrc_vol\":%d",
+           s_tx_gain.load(std::memory_order_relaxed), s_avrc_vol.load(std::memory_order_relaxed));
     j.add("}");
     return j.n;
 }
@@ -1552,6 +1620,13 @@ extern "C" int bt_audio_import_config(const char* json) {
         }
         rc = 0;
     }
+    // gain：蓝牙发射增益（百分比 25~400），只写 NVS
+    cJSON* gain = cJSON_GetObjectItemCaseSensitive(root, "gain");
+    if (cJSON_IsNumber(gain) && gain->valueint >= 25 && gain->valueint <= 400) {
+        s_tx_gain.store(gain->valueint, std::memory_order_relaxed);
+        BtGainSave(gain->valueint);
+        rc = 0;
+    }
     cJSON_Delete(root);
     return rc;
 }
@@ -1599,6 +1674,15 @@ extern "C" int bt_audio_disconnect(void) {
     return 0;
 }
 
+// 蓝牙发射增益（百分比 25~400，100=1.0×）。网页滑条与配置文件导入共用，写 NVS 断电不丢。
+extern "C" int bt_audio_set_tx_gain(int percent) {
+    if (percent < 25 || percent > 400) return -1;
+    s_tx_gain.store(percent, std::memory_order_relaxed);
+    BtGainSave(percent);
+    ESP_LOGI(TAG, "BT tx gain -> %d%% (%.2fx)", percent, percent / 100.0);
+    return 0;
+}
+
 extern "C" int bt_audio_remove_bond_mac(const char* mac) {
     if (!s_started.load() || !mac) return -1;
     uint8_t bda[6];
@@ -1630,6 +1714,7 @@ void BtAudioStart() {
 
     // 从 NVS 恢复已配对设备名与最近连接的设备（网页在蓝牙关闭/未连接时也显示）
     LoadSavedNames();
+    s_tx_gain.store(BtGainLoad(), std::memory_order_relaxed);
     int saved = BtModeLoad();
     {
         std::lock_guard<std::mutex> lock(s_info_mutex);

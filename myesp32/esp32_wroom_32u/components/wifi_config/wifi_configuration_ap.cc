@@ -48,6 +48,7 @@ int bt_audio_connect_mac(const char* mac) __attribute__((weak));
 int bt_audio_disconnect(void) __attribute__((weak));
 int bt_audio_remove_bond_mac(const char* mac) __attribute__((weak));
 int bt_audio_import_config(const char* json) __attribute__((weak));
+int bt_audio_set_tx_gain(int percent) __attribute__((weak));
 }
 
 static bool BtReadJsonBody(httpd_req_t* req, char* buf, size_t cap)
@@ -2951,6 +2952,35 @@ setInterval(pull, 1500);
         .user_ctx = nullptr,
     };
     ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &bt_connect));
+
+    // POST /bt/gain  Body: {"value": 25-400} -> 蓝牙发射增益（百分比，100=1.0×，写 NVS）
+    const httpd_uri_t bt_gain = {
+        .uri = "/bt/gain", .method = HTTP_POST,
+        .handler = [](httpd_req_t* req) -> esp_err_t {
+            char buf[128] = {};
+            if (!BtReadJsonBody(req, buf, sizeof(buf))) return ESP_FAIL;
+            cJSON* json = cJSON_Parse(buf);
+            if (!json) {
+                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+            }
+            cJSON* item = cJSON_GetObjectItemCaseSensitive(json, "value");
+            if (!cJSON_IsNumber(item)) {
+                item = cJSON_GetObjectItemCaseSensitive(json, "gain");
+            }
+            int value = cJSON_IsNumber(item) ? item->valueint : -1;
+            cJSON_Delete(json);
+            int rc = (bt_audio_set_tx_gain && value >= 25 && value <= 400) ? bt_audio_set_tx_gain(value) : -1;
+            if (rc == 0) {
+                char out[64];
+                snprintf(out, sizeof(out), "{\"success\":true,\"value\":%d}", value);
+                httpd_resp_set_type(req, "application/json");
+                return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+            }
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "gain out of range");
+        },
+        .user_ctx = nullptr,
+    };
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &bt_gain));
 
     // POST /bt/import  Body: {"mode":0-2,"last_mac":"...","devices":[{"mac","name"}...]}
     // 配置文件导入 [蓝牙] 段：只写 NVS（模式/设备名/最近设备），不立即重启
