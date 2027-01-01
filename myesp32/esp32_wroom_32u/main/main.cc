@@ -212,7 +212,7 @@ static void led_apply_brightness(int v) {
 //   联网、未播放     ：亮 1s / 灭 1s（周期 2s）
 //   播放网络电台/网络播放：亮 500ms / 灭 500ms（周期 1s）
 static void led_task(void* arg) {
-    constexpr uint32_t kStepMs = 25;
+    constexpr uint32_t kStepMs = 10;
     int last_mode = -1;
     TickType_t phase_start_tick = 0;   // 当前相位起点（绝对 tick），避免累加步长被抢占漂移
     while (true) {
@@ -226,6 +226,9 @@ static void led_task(void* arg) {
         if (mode != last_mode) {
             phase_start_tick = xTaskGetTickCount();  // 状态切换后从亮相位重新开始
             last_mode = mode;
+            ESP_LOGI(TAG, "LED mode=%d (playing=%d online=%d, %s)",
+                     mode, (int)playing.load(), (int)online,
+                     mode == 2 ? "500/500ms" : mode == 1 ? "1s/1s" : "3s/3s");
         }
         uint32_t elapsed_ms = pdTICKS_TO_MS(xTaskGetTickCount() - phase_start_tick);
         bool want_on = (elapsed_ms % period_ms) < on_ms;
@@ -268,7 +271,8 @@ static void led_init() {
     s_led_brightness = ui_load_int("led_bright", 30);
     s_last_activity_tick = xTaskGetTickCount();
     led_write(false);   // 初始灭，由 led_task 按网络/播放状态点亮
-    xTaskCreate(led_task, "led_blink", 2048, nullptr, 4, nullptr);
+    // 优先级 22：蓝牙发射/WiFi/拉流满载时不被饿死，保证 500/500ms 亮灭边沿准时
+    xTaskCreate(led_task, "led_blink", 2048, nullptr, 22, nullptr);
     ESP_LOGI(TAG, "LED init: GPIO2 PWM brightness=%d (3s/1s/500ms blink)", s_led_brightness);
 }
 
