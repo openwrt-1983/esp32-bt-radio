@@ -1881,7 +1881,7 @@ st_not_connected: 'Not connected',
 st_time_unsynced: 'Not synced (waiting for network time)',
 screenshot_dl: 'Download screenshot',
 config_title: 'Config file (esp32-bt-radio.txt)',
-config_note: 'Export: WiFi (with passwords) + display/LED brightness + flip + wake-on-sleep + screen-off time + mic sensitivity + resample + advanced settings + stations/podcasts/favorites + volume + paired Bluetooth devices (names, auto-reconnect). Edit the file freely, then import to restore.',
+config_note: 'Export sections in fixed order: [Network] [Bluetooth] [Volume] [Display] [Favorites] [Stations] [Podcasts]. Edit the file freely, then import to restore.',
 config_export: 'Export config',
 config_import_btn: 'Import config',
 config_done: 'Config exported (esp32-bt-radio.txt)',
@@ -2759,7 +2759,7 @@ st_not_connected: '未连接',
 st_time_unsynced: '未同步（未联网校时）',
 screenshot_dl: '下载屏幕截图',
 config_title: '配置文件（esp32-bt-radio.txt）',
-config_note: '导出：WiFi（含密码）+ 显示屏/LED 亮度 + 反转 + 熄屏保持唤醒 + 息屏时间 + 麦克风灵敏度 + 重采样 + 高级设置 + 电台/播客/收藏 + 音量 + 蓝牙设备（名称与自动回连）。可自行编辑后导入恢复。',
+config_note: '导出按固定顺序：[网络][蓝牙][音量][显示][收藏][电台][播客]，每段带实际内容。可自行编辑后导入恢复。',
 config_export: '导出配置文件',
 config_import_btn: '导入配置文件',
 config_done: '配置已导出（esp32-bt-radio.txt）',
@@ -3994,7 +3994,7 @@ if (isDebugTabActive()) refreshDebugLive();
 }, 2000);
 }
 /**
-* 导出配置：WiFi（含密码）+ 显示/息屏/重采样 + 高级设置 + 电台 + 播客 + 收藏 + 音量 → txt 下载
+* 导出配置（段顺序固定）：[网络][蓝牙][音量][显示][收藏][电台][播客] → txt 下载
 * 【xg47】heaptrace 调试钩子属临时状态（不写 NVS），刻意不导出
 */
 async function exportConfig() {
@@ -4022,12 +4022,6 @@ const resp = await fetch('/led/brightness', { cache: 'no-store' });
 const data = await resp.json();
 if (data && typeof data.value === 'number') ledBrightness = data.value;
 } catch (e) {}
-let micGain = 10;
-try {
-const resp = await fetch('/mic/gain', { cache: 'no-store' });
-const data = await resp.json();
-if (data && typeof data.value === 'number') micGain = data.value;
-} catch (e) {}
 let flip180 = 0;
 try {
 const resp = await fetch('/screen/flip', { cache: 'no-store' });
@@ -4040,12 +4034,6 @@ try {
 const resp = await fetch('/screen/wake_on_sleep', { cache: 'no-store' });
 const data = await resp.json();
 if (data && typeof data.value === 'number') wakeOnSleep = data.value ? 1 : 0;
-} catch (e) {}
-let resampleHermite = 0;
-try {
-const resp = await fetch('/audio/resample_hermite', { cache: 'no-store' });
-const data = await resp.json();
-if (data && typeof data.value === 'number') resampleHermite = data.value ? 1 : 0;
 } catch (e) {}
 let screenOffMin = 5;
 try {
@@ -4068,68 +4056,26 @@ if (dv && Array.isArray(dv.bonded)) {
 btDevices = dv.bonded.filter(d => d && d.mac);
 }
 } catch (e) {}
-// 高级设置：OTA / 睡眠 / Tavily / Firecrawl / WiFi 等全部分组、全部字段逐条导出
-// 本板固件裁剪掉了 /advanced/config 接口（返回 404/空体）：拿不到就跳过 [高级] 段，不再整体失败
-const advancedLines = [];
-let groups = null;
-try {
-const advResp = await fetch('/advanced/config?lang=zh-CN', { cache: 'no-store' });
-if (advResp.ok) {
-const parsed = await advResp.json();
-if (Array.isArray(parsed)) groups = parsed;
-}
-} catch (e) {}
-let secrets = {};
-let secretsLoaded = false;
-try {
-const sresp = await fetch('/config/secrets', { cache: 'no-store' });
-if (sresp.ok) {
-secrets = await sresp.json();
-secretsLoaded = true;
-}
-} catch (e) {}
-const secretKeys = { tavily: 'tavily_api_key', firecrawl: 'firecrawl_key' };
-for (const group of (groups || [])) {
-const values = group.values || {};
-for (const field of (group.fields || [])) {
-let value = values[field.id];
-if (value === null || value === undefined) value = '';
-if (typeof value === 'boolean') value = value ? '1' : '0';
-else if (Array.isArray(value)) value = value.join(',');
-else if (typeof value === 'object') value = JSON.stringify(value);
-// 下拉选项字段按页面显示的数字导出（如 max_tx_power 页面显示“20 dBm”，
-// 配置文件里只写数字 20，不带单位字母；也不是设备内部的 0.25 dBm 单位值 80），
-// 导入时再映射回原始值
-else if ((field.options || []).length) {
-const opt = field.options.find(o => String(o.value) === String(value));
-if (opt) {
-const label = String(opt.label);
-const numMatch = label.match(/^\s*[-+]?\d+(?:\.\d+)?/);
-value = numMatch ? numMatch[0].trim() : label;
-}
-}
-// 密钥字段导出真实值（不导出占位符 ••••••••）
-if (secretKeys[group.id] && field.id === 'api_key' && secretsLoaded) {
-value = secrets[secretKeys[group.id]] || '';
-}
-advancedLines.push(group.id + '.' + field.id + '=' + value);
-}
-}
 const lines = [
 '# esp32-bt-radio 配置文件',
 '# 导出时间：' + new Date().toLocaleString(),
 '# 格式：[段名] + 每行 字段=值；可直接编辑本文件，保存后在页面点「导入配置文件」恢复',
-'# WiFi 每行：SSID=密码（第 1 条为默认优先连接；开放网络密码留空）',
-'# [显示] brightness=0-255、flip180=0 或 1、led_brightness=0-255、wake_on_sleep=0 或 1、screen_off_min=1-30',
-'# [音频] mic_gain=1.0-2.0、resample_hermite=0 或 1（重启生效）',
-'# [高级] 段为 分组.字段=值，下拉项只导出数字（如 wifi.max_tx_power=20）',
-'# [音量] volume=0-100（只写数字，0 静音，100 最大，如 60）',
+'# [网络] 每行：SSID=密码（第 1 条为默认优先连接；开放网络密码留空）',
 '# [蓝牙] mode=0/1/2；last=最近连接的设备 MAC；device=MAC=名称（每行一台，导入后自动回连）',
-'',
-...(groups ? [] : ['# 注：本机固件未启用高级设置接口，[高级] 段为空属正常']),
+'# [音量] volume=0-100（只写数字，0 静音，100 最大，如 60）',
+'# [显示] brightness=0-255、flip180=0 或 1、led_brightness=0-255、wake_on_sleep=0 或 1、screen_off_min=1-30',
+'# [收藏]/[电台]/[播客] 每行：名称=URL',
 '',
 '[网络]',
 ...wifiLines,
+'',
+'[蓝牙]',
+...(btMode !== null ? ['mode=' + btMode] : []),
+...(btLastMac ? ['last=' + btLastMac] : []),
+...btDevices.map(d => 'device=' + d.mac + '=' + (d.name || '')),
+'',
+'[音量]',
+'volume=' + (document.getElementById('np-vol') ? document.getElementById('np-vol').value : '60'),
 '',
 '[显示]',
 'brightness=' + brightness,
@@ -4138,30 +4084,15 @@ const lines = [
 'wake_on_sleep=' + wakeOnSleep,
 'screen_off_min=' + screenOffMin,
 '',
-'[音频]',
-'mic_gain=' + (micGain / 10).toFixed(1),
-'resample_hermite=' + resampleHermite,
-'',
-'[高级]',
-...advancedLines,
+'[收藏]',
+...radioFavorites.map(f => f.name + '=' + f.url),
+...podcastFavorites.map(f => f.name + '=' + f.url),
 '',
 '[电台]',
 ...radioStations.map(s => s.name + '=' + s.url),
 '',
 '[播客]',
-...podcastStations.map(s => s.name + '=' + s.url),
-'',
-'[收藏]',
-...radioFavorites.map(f => f.name + '=' + f.url),
-...podcastFavorites.map(f => f.name + '=' + f.url),
-'',
-'[音量]',
-'volume=' + (document.getElementById('np-vol') ? document.getElementById('np-vol').value : '60'),
-'',
-'[蓝牙]',
-...(btMode !== null ? ['mode=' + btMode] : []),
-...(btLastMac ? ['last=' + btLastMac] : []),
-...btDevices.map(d => 'device=' + d.mac + '=' + (d.name || ''))
+...podcastStations.map(s => s.name + '=' + s.url)
 ];
 const text = lines.join('\n');
 preview.textContent = text;
