@@ -3035,7 +3035,8 @@ const selectText = support5G ? translations[lang].select_wifi_5g : translations[
 apList.firstChild.textContent = selectText;
 }
 localStorage.setItem('preferred_language', lang);
-portalAdvanced.refreshLanguage();
+// 高级选项页已裁剪，portalAdvanced 不再存在；原先这里调用会在启动时抛 ReferenceError，
+// 导致 changeLanguage() 之后的 tab 初始化和数据加载全部不执行（页面只剩静态骨架）。
 if (isBtTabActive()) { refreshBt(); }
 }
 /**
