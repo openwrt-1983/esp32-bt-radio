@@ -146,6 +146,10 @@ fi
 
 # 编译（失败时把日志末尾打出来，方便定位）
 ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 20
+# TCP 发送缓冲/接收窗口：老构建目录沿用 4096 会导致 57KB 首页传输卡死（页面转圈），
+# 与 sdkconfig.defaults 一起钉住参考工程的稳定值
+ensure_sdkconfig CONFIG_LWIP_TCP_WND_DEFAULT 24576
+ensure_sdkconfig CONFIG_LWIP_TCP_SND_BUF_DEFAULT 5760
 # CPU 占用率统计（GetCpuUsedPercent 依赖 ulTaskGetIdleRunTimeCounter，不开则网页永远显示已用 0%）
 ensure_sdkconfig CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS y
 # CPU 主频 240MHz（老构建目录沿用 160 时也要钉住；choice 项 240 要置 y、160 要 unset）

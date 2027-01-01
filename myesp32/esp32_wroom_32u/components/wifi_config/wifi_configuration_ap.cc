@@ -121,7 +121,7 @@ static bool RequestAcceptsGzip(httpd_req_t* req)
 // 零额外堆分配；首块调用时 httpd 自动补 Transfer-Encoding: chunked。
 static esp_err_t SendBinaryChunked(httpd_req_t* req, const char* data, size_t len)
 {
-    char piece[2048];
+    char piece[1024];
     size_t sent = 0;
     size_t chunks = 0;
     while (sent < len) {
@@ -131,14 +131,11 @@ static esp_err_t SendBinaryChunked(httpd_req_t* req, const char* data, size_t le
             return ESP_FAIL;
         }
         sent += want;
-        // 仅 C3 单核 160MHz 需要每 4 块让出 1 tick 给电台拉流/解码；
-        // 本板双核 240MHz、httpd 优先级已抬到 +6，连续发送不饿死音频，
-        // 去掉主动 delay 并把块 1024→2048，首页 57KB gzip 传输明显加快，治「打开转圈」。
-#ifdef CONFIG_IDF_TARGET_ESP32C3
+        // 对齐能正常打开网页的 ehradio-cn 参考工程：每 4 块让出 1 tick，
+        // 让电台拉流/解码与 lwIP 定时器得到调度；首页总耗时仅增几十 ms。
         if ((++chunks % 4) == 0) {
             vTaskDelay(1);
         }
-#endif
     }
     return httpd_resp_send_chunk(req, nullptr, 0);  // 结束 chunked 响应
 }
@@ -1005,7 +1002,8 @@ static bool HttpProbeOnce() {
     addr.sin_port = htons(s_http_port);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
-        const char* req = "GET / HTTP/1.0\r\n\r\n";
+        // 探测轻量接口 /heap（几字节），避免每 10s 拉整份 57KB 首页与真实浏览器抢单任务 httpd
+        const char* req = "GET /heap HTTP/1.0\r\n\r\n";
         if (send(fd, req, strlen(req), 0) > 0) {
             char rsp[64] = {};
             int n = recv(fd, rsp, sizeof(rsp) - 1, 0);
@@ -1061,11 +1059,10 @@ void WifiConfigurationAp::StartWebServer(uint8_t max_open_sockets)
     config.max_open_sockets = max_open_sockets;
     config.backlog_conn = (max_open_sockets > 4) ? 8 : 5;
     config.lru_purge_enable = true;
-    // 【本板】双核 240MHz：httpd 抬到 +6，与电台 play/net 同级、高于 aout(5)。
-    // 之前 +4 低于音频任务，电台/蓝牙播放时 httpd 被抢 CPU，57KB 首页传输被拖慢甚至
-    // 超时 → 浏览器「打开转圈/不加载」。双核有足够算力，抬到 +6 保证页面响应，
-    // 同时 SendBinaryChunked 在本板不再主动让出 CPU，双管齐下。
-    config.task_priority = tskIDLE_PRIORITY + 6;
+    // 对齐能正常打开网页的 ehradio-cn 参考工程：httpd 优先级 +3。
+    // 页面打不开的真因是 TCP 窗口被裁到 4096（见 sdkconfig.defaults），不是优先级；
+    // 抬太高反而在电台播放时与音频任务抢 CPU，回退到参考值。
+    config.task_priority = tskIDLE_PRIORITY + 3;
     // 配网 AP 模式（max_open_sockets=7）保留 15s 兼容 5G 慢连接；STA 门户（4 槽）
     // 设备已联网，缩短到 5s 让刷新中断的半开连接尽快释放 httpd 槽与 lwIP socket，
     // 避免逼近 CONFIG_LWIP_MAX_SOCKETS=14 挤掉电台 esp_http_client 建连。

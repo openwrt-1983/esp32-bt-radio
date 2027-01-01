@@ -31,9 +31,11 @@ CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
 CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
 CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
 
-# --- lwIP TCP 窗口裁剪（省 ~8KB） ---
-CONFIG_LWIP_TCP_WND_DEFAULT=4096
-CONFIG_LWIP_TCP_SND_BUF_DEFAULT=4096
+# --- lwIP TCP 窗口：对齐能正常打开网页的 ehradio-cn 参考工程 ---
+# 之前为「省 ~8KB」裁到 4096，而首页 gzip 57KB：发送缓冲/接收窗口只有 4KB，
+# 浏览器收得稍慢就撑满 TCP 窗口 → send_wait_timeout=15s 卡死 → 页面转圈/不加载。
+CONFIG_LWIP_TCP_WND_DEFAULT=24576
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=5760
 
 # --- 经典蓝牙（BR/EDR）A2DP：配网页三模式开关；默认 mode 0 会在启动时 esp_bt_mem_release 归还内存 ---
 CONFIG_BT_ENABLED=y
