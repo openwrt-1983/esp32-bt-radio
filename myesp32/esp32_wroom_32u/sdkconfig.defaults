@@ -54,6 +54,8 @@ CONFIG_BT_BTC_TASK_STACK_SIZE=2560
 # Bluedroid 侧表项按单设备/少配对压到最小（默认 ACL 4 连接、15 条绑定记录，每条带名字/密钥）
 CONFIG_BT_ACL_CONNECTIONS=1
 CONFIG_BT_SMP_MAX_BONDS=5
+# 用户要求：不为省电省电，蓝牙控制器 modem sleep（帧间休眠）关掉，全程满功率跑
+# CONFIG_BTDM_CTRL_MODEM_SLEEP is not set
 
 # --- 栈溢出检测 ---
 CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y

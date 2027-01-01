@@ -149,6 +149,9 @@ ensure_sdkconfig CONFIG_BT_ACL_CONNECTIONS 1
 ensure_sdkconfig CONFIG_BT_SMP_MAX_BONDS 5
 ensure_sdkconfig_unset CONFIG_BT_AVRCP_CT_COVER_ART_ENABLED
 ensure_sdkconfig_unset CONFIG_BT_GOEPC_ENABLED
+# 省电全关：WiFi modem sleep 已在代码里 WIFI_PS_NONE，这里关掉蓝牙控制器 modem sleep（default y，需显式 unset）
+ensure_sdkconfig_unset CONFIG_BTDM_CTRL_MODEM_SLEEP
+ensure_sdkconfig_unset CONFIG_BTDM_CONTROLLER_MODEM_SLEEP
 
 info "编译中..."
 if ! idf.py build > "$BUILD_PROJECT/build.log" 2>&1; then
