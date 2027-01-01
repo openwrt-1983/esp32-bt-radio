@@ -854,9 +854,9 @@ void WifiConfigurationAp::EnsurePortal()
     // 会话槽（含 1KB recv_buf）多占约 4KB 堆；启用唤醒词+Opus 后 free sram 仅
     // 4~6KB（最低 2912B），正是首页 50KB 一次性发送撑爆 TCP 发送缓冲导致
     // httpd_sock_err: error in send : 11。配合本版首页改 1KB 分块发送
-    // （SendBinaryChunked），单请求不再长时间占槽，4 槽 + LRU 足够浏览器
-    // 8 路并发分批完成，同时把省下的堆留给httpd/lwIP 发送缓冲。
-    StartWebServer(4);
+    // 实测 STA 门户 4 槽也会被浏览器并发请求打满（LRU 强关在途请求，页面发卡），
+    // 统一给 7 槽；LWIP_MAX_SOCKETS 提到 16，给电台 esp_http_client 留足余量。
+    StartWebServer(7);
 }
 
 // 【xg8】停止配网 Web 服务（事件处理器保持注册，析构才注销）。

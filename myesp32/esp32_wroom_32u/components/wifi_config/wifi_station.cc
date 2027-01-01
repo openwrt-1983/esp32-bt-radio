@@ -145,6 +145,8 @@ void WifiStation::Start() {
                                                         &instance_got_ip_));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+    // 关省电（MIN_MODEM 默认开启会让每个 HTTP 请求多等 beacon/DTIM，配网页在 STA IP 下明显发卡）
+    esp_wifi_set_ps(WIFI_PS_NONE);
 
     if (max_tx_power_ != 0) {
         ESP_ERROR_CHECK(esp_wifi_set_max_tx_power(max_tx_power_));

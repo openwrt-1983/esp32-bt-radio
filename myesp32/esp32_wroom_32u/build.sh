@@ -88,6 +88,22 @@ if [[ ! -L "$MC_LINK" ]]; then
     info "managed_components 软链接 → $MC_REAL"
 fi
 
+# sdkconfig 会被持久保留，sdkconfig.defaults 只在首次生成时生效；
+# 这里把必须项的当前值钉住，避免老构建目录沿用旧值。
+ensure_sdkconfig() {
+    local key="$1" val="$2" file="$BUILD_PROJECT/sdkconfig"
+    [[ -f "$file" ]] || return 0
+    if grep -q "^${key}=" "$file"; then
+        if [[ "$(grep "^${key}=" "$file" | tail -1)" != "${key}=${val}" ]]; then
+            sed -i "s|^${key}=.*|${key}=${val}|" "$file"
+            info "sdkconfig: ${key} -> ${val}"
+        fi
+    elif grep -q "^# ${key} is not set" "$file"; then
+        sed -i "s|^# ${key} is not set|${key}=${val}|" "$file"
+        info "sdkconfig: ${key} -> ${val}"
+    fi
+}
+
 # 配置 target：只在首次或配置不完整时执行。
 # IDF 6.1 新构建系统不生成 build/CMakeCache.txt，已配置的构建目录里有 build.ninja。
 # 每次重复 set-target 会因找不到 CMakeCache.txt 而拒绝清理 build 目录并直接报错退出，
@@ -103,6 +119,8 @@ if [[ ! -f "$BUILD_PROJECT/build/build.ninja" || ! -f "$BUILD_PROJECT/sdkconfig"
 fi
 
 # 编译（失败时把日志末尾打出来，方便定位）
+ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 16
+
 info "编译中..."
 if ! idf.py build > "$BUILD_PROJECT/build.log" 2>&1; then
     error "编译失败，日志末尾："
