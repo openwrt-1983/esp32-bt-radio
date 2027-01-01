@@ -65,6 +65,10 @@ void AudioCodec::Start() {
 }
 
 void AudioCodec::OutputData(std::vector<int16_t>& data) {
+    // 先走旁路钩子（蓝牙发射取流 / 蓝牙音箱屏蔽本地输出），再做音量缩放与 I2S 写入
+    if (output_hook_) {
+        if (!output_hook_(data.data(), static_cast<int>(data.size()))) return;
+    }
     if (!tx_handle_ || !output_enabled_) return;
 
     std::lock_guard<std::mutex> lock(write_mutex_);

@@ -37,7 +37,14 @@ public:
     inline int output_volume() const { return output_volume_; }
     inline bool output_enabled() const { return output_enabled_; }
 
+    // 输出 PCM 旁路钩子（蓝牙音频用）：写 I2S / 音量缩放之前回调；
+    // 返回 false 表示拦下本次本地输出（蓝牙音箱模式播放手机音乐时屏蔽电台声）。
+    // 钩子运行在调用 OutputData 的音频线程里，内部不得阻塞。
+    using OutputHook = std::function<bool(const int16_t* data, int samples)>;
+    static void SetOutputHook(OutputHook hook) { output_hook_ = std::move(hook); }
+
 protected:
+    static inline OutputHook output_hook_;
     i2s_chan_handle_t tx_handle_ = nullptr;
 
     bool output_enabled_ = false;

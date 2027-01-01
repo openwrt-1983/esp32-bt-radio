@@ -1,5 +1,6 @@
 # Define source files — 网络收音机 only（无小智对话框架）
 set(SOURCES "audio/audio_codec.cc"
+            "audio/bt_audio_manager.cc"
             "audio/radio_player.cc"
             "audio/m3u8_player.cc"
             "audio/helix_aac_dec.cc"
@@ -18,6 +19,7 @@ idf_component_register(SRCS ${SOURCES}
                     INCLUDE_DIRS ${INCLUDE_DIRS}
                     PRIV_REQUIRES
                         esp_pm
+                        esp_timer
                         esp_netif
                         esp_driver_gpio
                         esp_driver_i2s

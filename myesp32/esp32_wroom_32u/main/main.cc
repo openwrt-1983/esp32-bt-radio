@@ -13,6 +13,7 @@
 
 #include "audio/audio_codec.h"
 #include "audio/radio_player.h"
+#include "audio/bt_audio_manager.h"
 #include "display/oled_display.h"
 #include "wifi_setup.h"
 #include "wifi_configuration_ap.h"
@@ -289,6 +290,14 @@ extern "C" void app_main(void) {
     g_audio_codec = &codec;
     codec.Start();
     ESP_LOGI(TAG, "AudioCodec started, free heap: %u", (unsigned)esp_get_free_heap_size());
+
+    // 蓝牙（配网页「蓝牙」页切换，保存在 NVS bt/mode）：
+    //   mode 0 关闭并归还蓝牙预留内存；mode 1 网络电台→蓝牙耳机（正常模式运行）；
+    //   mode 2 纯蓝牙音箱（不连 Wi-Fi、不播电台，长按 BOOT 3s 退出，不返回）。
+    BtAudioStart();
+    if (BtAudioSavedMode() == 2) {
+        BtAudioRunStandalone();   // never returns
+    }
 
     // 网页电台库默认值 + Web 控制回调
     seed_radio_json_if_missing();
