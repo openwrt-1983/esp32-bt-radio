@@ -249,6 +249,29 @@ PY
 }
 patch_bt_osi_sbc_pool
 
+# 致命根因：蓝牙耳机一连上，Bluedroid 一次性分配多个 BT_DEFAULT_BUFFER_SIZE(4096+16)=4112B
+# 与 SDP_MAX_LIST_BYTE_COUNT=4096B 的协议缓冲（AVDT/AVRC/AVCT/SDP/L2CAP 全共用这两个宏），
+# 在无 PSRAM 的 ESP32 上「蓝牙发射常驻 + 网页 httpd + 电台 PCM 8KB」把 largest 压到 <2KB 后，
+# 4112/4096 全部 malloc failed → 蓝牙协议栈瘫掉 + wifi:m f null 刷屏 + httpd 全崩
+# （见日志 free 从 23280 一路崩到 140、SDP - no gki buf to save rsp）。
+# 本工程只用 A2DP 收/发 + AVRCP 基本播放控制：A2DP 媒体包走独立的 BTC_MEDIA_AA_BUF_SIZE(528B)，
+# L2CAP 信令 MTU 672，AVRCP/SDP 协议消息均 <1KB，故把这两个缓冲降到 1040/1024：
+# L2CAP_MAX_RX_PAYLOAD = 1040 - L2CAP_PKT_OVERHEAD(4) - HCI_ACL_PREAMBLE(5) - BT_HDR(8) = 1023 >= 672，
+# 连接态省约 12KB 且单个 1KB 缓冲能穿过碎片窗口。幂等：已补丁则跳过。
+patch_bt_buffer_sizes() {
+    local f="$IDF_PATH/components/bt/host/bluedroid/common/include/common/bt_target.h"
+    [[ -f "$f" ]] || { warn "未找到 $f，跳过协议缓冲补丁"; return 0; }
+    if grep -qE "#define BT_DEFAULT_BUFFER_SIZE[[:space:]]*\(4096[[:space:]]*\+[[:space:]]*16\)" "$f"; then
+        sed -i -E 's/(#define BT_DEFAULT_BUFFER_SIZE[[:space:]]*)\(4096[[:space:]]*\+[[:space:]]*16\)/\1(1024 + 16)/' "$f"
+        info "补丁: bt_target.h BT_DEFAULT_BUFFER_SIZE (4096+16) -> (1024+16)（省连接态协议缓冲 ~12KB）"
+    fi
+    if grep -qE "#define SDP_MAX_LIST_BYTE_COUNT[[:space:]]*4096" "$f"; then
+        sed -i -E 's/(#define SDP_MAX_LIST_BYTE_COUNT[[:space:]]*)4096/\11024/' "$f"
+        info "补丁: bt_target.h SDP_MAX_LIST_BYTE_COUNT 4096 -> 1024（省 SDP 响应缓冲 3KB）"
+    fi
+}
+patch_bt_buffer_sizes
+
 # 配置 target：只在首次或配置不完整时执行。
 # IDF 6.1 新构建系统不生成 build/CMakeCache.txt，已配置的构建目录里有 build.ninja。
 # 每次重复 set-target 会因找不到 CMakeCache.txt 而拒绝清理 build 目录并直接报错退出，
