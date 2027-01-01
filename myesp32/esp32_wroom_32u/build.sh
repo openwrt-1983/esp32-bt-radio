@@ -132,6 +132,7 @@ fi
 ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 16
 # WiFi 动态缓冲 8→4（每条 1600B）：蓝牙发射 + 网页门户 + 拉流并存时省约 12KB 上限
 ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM 4
+ensure_sdkconfig CONFIG_ESP_WIFI_RX_BA_WIN 4
 ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 4
 # 蓝牙协议栈省内存（老构建目录沿用旧 sdkconfig 时也要钉住）
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN 1
