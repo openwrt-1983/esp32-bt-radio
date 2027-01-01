@@ -12,6 +12,7 @@
 #include <esp_netif.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <atomic>
 
 #include "audio/audio_codec.h"
 #include "audio/radio_player.h"
@@ -53,7 +54,7 @@ static int volume = 70;
 
 // ---------------- OLED 息屏：无操作超过设定分钟自动关屏，按键/网页操作唤醒 ----------------
 static int s_screen_off_min = 5;            // NVS ui/screen_off，1..30 分钟
-static bool s_screen_on = true;
+static std::atomic<bool> s_screen_on{true};
 static TickType_t s_last_activity_tick = 0;
 
 static void ui_touch() {
@@ -182,7 +183,7 @@ static int ui_load_int(const char* key, int def) {
 
 // 板载蓝灯（GPIO2，LEDC PWM 调光；默认最亮 255）
 static int s_led_brightness = 255;
-static bool s_led_on = false;   // 当前闪烁相位是否点亮，由 led_task 维护
+static std::atomic<bool> s_led_on{false};   // 当前闪烁相位是否点亮，由 led_task 维护
 static constexpr uint32_t kLedDutyMax = (1u << 13) - 1;  // 13-bit 满占空比
 
 // 亮度→占空比：滑块调反修正，v=255 最亮、v=0 完全熄灭。

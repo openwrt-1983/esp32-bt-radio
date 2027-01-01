@@ -1260,7 +1260,7 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 <p class="center"><a href="/screenshot.jpg" data-lang="screenshot_dl">下载屏幕截图</a></p>
 <div class="section config-section">
 <h3 data-lang="config_title">配置文件（esp32-bt-radio.txt）</h3>
-<p class="config-note" data-lang="config_note">导出：WiFi（含密码）+ 显示屏/LED 亮度 + 反转 + 息屏时间 + 重采样 + 高级设置 + 电台/播客/收藏 + 音量。可自行编辑后导入恢复。</p>
+<p class="config-note" data-lang="config_note">导出按固定顺序：[网络][蓝牙][音量][显示][收藏][电台][播客]，每段带实际内容。可自行编辑后导入恢复。</p>
 <div class="config-actions">
 <button type="button" id="config-export" data-lang="config_export">导出配置文件</button>
 <input type="file" id="config-import-file" accept=".txt,.TXT">
@@ -3941,7 +3941,7 @@ const lines = [
 '# [网络] 每行：SSID=密码（第 1 条为默认优先连接；开放网络密码留空）',
 ...(EXPORT_BT_KEYS
 ? ['# [蓝牙] mode=0/1/2；last=最近连接的设备 MAC；device=MAC=名称；key=MAC=密钥:类型:PIN:SC[:COD]（配对密钥，导入后免重新配对；含密钥，请勿外传）']
-: ['# [蓝牙] mode=0/1/2；last=最近连接的设备 MAC；device=MAC=名称（每行一台，导入后自动回连）']),
+: ['# [蓝牙] mode=0/1/2；gain=25-400 发射增益；last=最近连接的设备 MAC；device=MAC=名称（每行一台，导入后自动回连）']),
 '# [音量] volume=0-100（只写数字，0 静音，100 最大，如 60）',
 '# [显示] brightness=0-255、flip180=0 或 1、led_brightness=0-255、screen_off_min=1-30',
 '# [收藏]/[电台]/[播客] 每行：名称=URL',
