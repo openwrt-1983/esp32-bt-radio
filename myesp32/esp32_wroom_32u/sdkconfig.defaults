@@ -36,7 +36,8 @@ CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=3
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=5
 # RX_BA_WIN 必须 <= DYNAMIC_RX_BUFFER_NUM，否则 wifi_init.c #error 编译失败
 CONFIG_ESP_WIFI_RX_BA_WIN=5
-CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=1
+# 发包缓冲：静态回 2（1 个时页面发送容易排不上队；实测浏览器打不开），动态留 2
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=2
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=2
 # WiFi 代码回 IRAM（实测关掉它只把 26KB 变成"只能放代码"的 IRAM 池，内部堆几乎没涨，
 # 反而丢了收发吞吐；A2DP + 拉流共存更需要 WiFi 时延稳定）
@@ -57,8 +58,9 @@ CONFIG_LWIP_TCP_WND_DEFAULT=5120
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=4096
 # LittleFS 读缓存 4096->2048（首页 57KB 靠它喂 chunk，2048 仍够顺序读，省 2KB）
 CONFIG_LITTLEFS_CACHE_SIZE=2048
-# httpd 每会话请求头缓冲 1024->512（浏览器 GET 头远小于 512，省 512B/会话）
-CONFIG_HTTPD_MAX_REQ_HDR_LEN=512
+# httpd 每会话请求头缓冲必须留在 1024：Chrome/Edge 的 GET 头（UA + sec-ch-ua* + Accept
+# + Cookie）实测 600~900B，砍到 512 会直接判为请求头过长，浏览器打不开页面（已实测）
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 # 任务栈高水位统计（内部堆里唯一还没量过的一块，先量再收）
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 
