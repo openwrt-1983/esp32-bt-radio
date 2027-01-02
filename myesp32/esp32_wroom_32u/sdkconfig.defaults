@@ -18,6 +18,15 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240
 # --- No PSRAM ---
 # CONFIG_SPIRAM is not set
 
+# --- 单核 + IRAM 并入堆：无 PSRAM ESP32 同时跑蓝牙+WiFi拉流+网页的治本配置 ---
+# 官方实测单核省掉第二核 idle/定时器/IPC 栈与第二核 32KB 指令缓存，直接 +10KB DRAM
+# +36KB IRAM；再开 IRAM 作为 8-bit 可访问堆储备（依赖单核），把 IRAM 并进堆池，
+# 两项合计拿回约 40KB，补上蓝牙连上瞬间缺的那一大块连续堆。
+# 代价：非对齐字节访问 IRAM 有最多 167 周期惩罚，且 IRAM 不能作任务栈；
+# 大块 32 位对齐缓冲（PCM/PES/HTTP）放进去几乎无损耗。
+CONFIG_FREERTOS_UNICORE=y
+CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY=y
+
 # --- WiFi buffer：折中（电台拉流 + 蓝牙发射并存，无 PSRAM 内部堆紧张） ---
 # 裁到 4/4/4 时 CDN 突发下发会撑满 AMPDU 接收窗（BA acks unsent seq、Segment
 # stalled、getaddrinfo()=202、反复断 WiFi 重连）；照搬纯电台参考工程 24/16/8 则

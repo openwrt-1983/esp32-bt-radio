@@ -586,17 +586,10 @@ void RadioPlayer::Run(unsigned generation, const std::string& name, std::string 
     }
 #endif
 
-    // 【xg90】EnterRadioMode 无条件预置的 Helix AAC decoder（~20.7KB 连续块）只为
-    // m3u8 电台抢碎片化前的连续堆；891 等 MP3/M4A/FLAC 路径完全用不到它，却让它常驻
-    // 到 ExitRadioMode。xg89 换官方 pvmp3 后 CPU 已从 88~100% 降到 12~13%、颤音根治，
-    // 但实测播 ~6.5s 后 mbedtls 动态 RX 缓冲中途重分配 alloc(16749 bytes) 失败 →
-    // read error -0x008D → HTTP 断流「掉出来」：首帧时 largest 已跌到 7680 < 16749，
-    // 堆碎片化后拿不出第二块 16.7KB 连续块。此处非 m3u8 路径主动释放这份闲置的
-    // 20.7KB 连续块，把 largest 抬回 ~28KB 稳定覆盖 TLS 16749/44063 中途重分配；
-    // m3u8 路径保留预置零回退，若后续切到 m3u8 电台，M3u8Player::Run 自带兜底 open。
-    if (fmt != Format::M3U8) {
-        M3u8Player::ReleaseAacDecoder();
-    }
+    // 【单核+IRAM并堆配套】Helix AAC decoder（~20.7KB）已在 app_main 开机堆最连续时
+    // 预置并常驻，切台/换格式不再释放：单核+IRAM并堆拿回约 40KB 内部堆，20.7KB 常驻
+    // 无压力；保留常驻可保证任意时刻切到 m3u8 电台都直接复用，绝不在蓝牙连上、堆被
+    // 切碎后再抢连续块（旧版非 m3u8 路径释放后切回 m3u8 曾因此失败）。
 
     // 共享输出回调：暂停等待 + 立体声下混 + 官方/低内存重采样 + 输出
     LowMemResampler resampler;

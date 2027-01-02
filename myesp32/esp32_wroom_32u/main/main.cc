@@ -16,6 +16,7 @@
 
 #include "audio/audio_codec.h"
 #include "audio/radio_player.h"
+#include "audio/m3u8_player.h"
 #include "audio/bt_audio_manager.h"
 #include "display/oled_display.h"
 #include "wifi_setup.h"
@@ -444,6 +445,13 @@ extern "C" void app_main(void) {
     // 页面音量不对的根因）。
     volume = codec.output_volume();
     ESP_LOGI(TAG, "AudioCodec started, volume=%d, free heap: %u", volume, (unsigned)esp_get_free_heap_size());
+
+    // 【单核+IRAM并堆配套】趁蓝牙/WiFi/httpd 均未启动、内部堆最连续时预置并常驻
+    // ~20.7KB Helix AAC 解码器，播放 m3u8 时直接复用，避免蓝牙连上把堆切碎后再抢
+    // 连续块失败。纯蓝牙音箱模式(mode 2)不播电台，跳过以免白占堆。
+    if (BtAudioSavedMode() != 2) {
+        M3u8Player::PrimeAacDecoder();
+    }
 
     // 蓝牙（配网页「蓝牙」页切换，保存在 NVS bt/mode）：
     //   mode 0 关闭并归还蓝牙预留内存；mode 1 网络电台→蓝牙耳机（正常模式运行）；
