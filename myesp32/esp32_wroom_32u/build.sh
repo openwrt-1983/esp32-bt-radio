@@ -198,8 +198,8 @@ fi
 ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 12
 # TCP 发送缓冲/接收窗口：老构建目录沿用 4096 会导致 57KB 首页传输卡死（页面转圈），
 # 与 sdkconfig.defaults 一起钉住参考工程的稳定值
-ensure_sdkconfig CONFIG_LWIP_TCP_WND_DEFAULT 6144
-ensure_sdkconfig CONFIG_LWIP_TCP_SND_BUF_DEFAULT 5760
+ensure_sdkconfig CONFIG_LWIP_TCP_WND_DEFAULT 5120
+ensure_sdkconfig CONFIG_LWIP_TCP_SND_BUF_DEFAULT 4096
 # CPU 占用率统计（GetCpuUsedPercent 依赖 ulTaskGetIdleRunTimeCounter，不开则网页永远显示已用 0%）
 ensure_sdkconfig CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS y
 # CPU 主频 240MHz（老构建目录沿用 160 时也要钉住；choice 项 240 要置 y、160 要 unset）
@@ -217,15 +217,13 @@ ensure_sdkconfig_unset CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE
 ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM 5
 ensure_sdkconfig CONFIG_ESP_WIFI_RX_BA_WIN 5
 ensure_sdkconfig CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM 3
-# WiFi 代码不再放 IRAM：ESP32 的 IRAM 与 DRAM 共用同一片 SRAM，把 WiFi 收发路径
-# 搬回 Flash 执行能直接给内部堆腾出几 KB（240MHz 下这点 CPU 代价可忽略），
-# 而内部堆正是蓝牙 A2DP 连接时最先被榨干的东西。
-ensure_sdkconfig_unset CONFIG_ESP_WIFI_IRAM_OPT
-ensure_sdkconfig_unset CONFIG_ESP_WIFI_RX_IRAM_OPT
-# 发包缓冲 8->6：实测连蓝牙后 free heap 只剩 1.4KB、BT_OSI malloc 152B 都失败、
-# wifi 打印 "m f null" 丢包，说明收/发+httpd 槽位叠加超了。收发缓冲的收侧保持 12
-# （降了会撑满 AMPDU 窗），只砍发侧峰值。
-ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 4
+# WiFi 代码回 IRAM：实测关掉只把 26KB 变成 IRAM-only 池（蓝牙/普通 malloc 都用不到），
+# 内部堆几乎没涨，反而丢了收发时延；A2DP 与拉流共存更需要它
+ensure_sdkconfig CONFIG_ESP_WIFI_IRAM_OPT y
+ensure_sdkconfig CONFIG_ESP_WIFI_RX_IRAM_OPT y
+# 发包缓冲：静态 2->1、动态 4->2，合计约 4.8KB（页面加载会稍慢，播放侧不受影响）
+ensure_sdkconfig CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM 1
+ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 2
 # 蓝牙协议栈省内存（老构建目录沿用旧 sdkconfig 时也要钉住）
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN 1
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN 0

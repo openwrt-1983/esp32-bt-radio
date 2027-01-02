@@ -477,9 +477,13 @@ extern "C" void app_main(void) {
 
     // 主循环
     while (true) {
-        ESP_LOGI(TAG, "alive, free heap: %u, largest: %u",
+        // min = esp_get_minimum_free_heap_size()，开机以来的历史最低点：
+        // 页面上看到的瞬时值常常错过最紧那一刻（浏览器拉页面、蓝牙连接瞬间），
+        // 这个低水位才是判断"到底还剩多少"的真实依据。
+        ESP_LOGI(TAG, "alive, free heap: %u, largest: %u, min ever: %u",
                  (unsigned)esp_get_free_heap_size(),
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT),
+                 (unsigned)esp_get_minimum_free_heap_size());
         vTaskDelay(pdMS_TO_TICKS(10000));
     }
 }
