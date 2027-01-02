@@ -127,24 +127,32 @@ ensure_sdkconfig_unset() {
 }
 
 # ============================================================================
-#  板级 IDF 源码覆盖（overlay）
-#  overlay/esp-idf/ 下按 IDF 相对路径存放「官方源码的修改版」（整文件）。
-#  编译前自动覆盖到 $IDF_PATH：想改 IDF 的哪个文件，就把官方原件复制到这个
-#  目录对应路径下随便改，编译脚本每次都会把它同步过去，官方树永远以板级为准。
-#  首次覆盖前把官方原件备份为 *.boardorig（只备份一次），随时可回看/回滚；
-#  升级 IDF 或换机器重建环境后，overlay 依然自动生效，补丁不会丢。
+#  板级 IDF 源码覆盖（overlay）——目录结构与官方源码完全一致
+#  overlay/ 就相当于 IDF 源码根目录（$IDF_PATH/）。要改官方哪个文件，就把官方
+#  原件按「相同相对路径」复制到 overlay/ 下面（例如官方
+#  $IDF_PATH/components/bt/host/bluedroid/common/include/common/bt_target.h
+#  → 板级 overlay/components/bt/host/bluedroid/common/include/common/bt_target.h），
+#  然后随便改；编译前脚本会按同样的相对路径覆盖到 $IDF_PATH，一一对应、不多一层。
+#  官方树永远以板级 overlay 为准；首次覆盖前把官方原件备份为 *.boardorig（只备份一次），
+#  升级 IDF 或换机器重建环境后 overlay 依然自动生效，补丁不会丢。
 #  当前覆盖内容：
-#    bt_target.h           sink 关闭（A2DP 只留发射端，省 ~15.7KB 静态 RAM）
+#    components/bt/host/bluedroid/common/include/common/bt_target.h
+#                          sink 关闭（A2DP 只留发射端，省 ~15.7KB 静态 RAM）
 #                          + BT_DEFAULT_BUFFER_SIZE 4112→1040、SDP 4096→1024
-#    allocator.c           A2DP 发射 SBC 帧 528B 静态池（发射路径零堆分配/零碎片）
-#    btc_a2dp_source.c     TX 队列 27→6 包、每帧缓冲 4112→528（削峰值堆）
-#    btc_a2dp_source_ext_codec.c  同上队列宏
-#    btc_a2dp_sink.c / btc_a2dp_sink_ext_coedc.c  （sink 已关，保留仅作记录）
+#    components/bt/common/osi/allocator.c
+#                          A2DP 发射 SBC 帧 528B 静态池（发射路径零堆分配/零碎片）
+#    components/bt/host/bluedroid/btc/profile/std/a2dp/btc_a2dp_source.c
+#                          TX 队列 27→6 包、每帧缓冲 4112→528（削峰值堆）
+#    components/bt/host/bluedroid/btc/profile/std/a2dp/btc_a2dp_source_ext_codec.c
+#                          同上队列宏
+#    components/bt/host/bluedroid/btc/profile/std/a2dp/btc_a2dp_sink.c
+#    components/bt/host/bluedroid/btc/profile/std/a2dp/btc_a2dp_sink_ext_coedc.c
+#                          （sink 已关，保留仅作记录）
 # ============================================================================
 apply_idf_overlay() {
-    local ov="$SCRIPT_DIR/overlay/esp-idf"
+    local ov="$SCRIPT_DIR/overlay"
     if [[ ! -d "$ov" ]]; then
-        warn "无 overlay/esp-idf 目录，跳过 IDF 源码覆盖"
+        warn "无 overlay 目录，跳过 IDF 源码覆盖"
         return 0
     fi
     local rel src dst n=0

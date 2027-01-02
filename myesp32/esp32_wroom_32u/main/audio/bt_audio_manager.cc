@@ -8,7 +8,8 @@
 //
 // 原来的 mode 2（蓝牙音箱 / A2DP Sink）已裁掉：无 PSRAM 的 ESP32 同时跑蓝牙+WiFi+电台
 // 时内部堆不够用，Sink 一套接收路径白白占静态 RAM 与运行期堆，收益却只有「当蓝牙音箱」
-// 这一个独立功能。协议栈侧的 sink 宏在 overlay/esp-idf 里关掉，这里的代码用
+// 这一个独立功能。协议栈侧的 sink 宏在板级 overlay（overlay/ = IDF 根目录，路径与官方一致）
+// 里关掉，这里的代码用
 // BT_A2DP_SINK_ENABLED 同步裁掉；NVS 里残留的 mode 2 一律归一为 0（关闭）。
 //
 // 切换角色（配网 /bt/mode）保存后重启生效：mode 0 已把蓝牙预留内存归还内部堆，运行期无法再初始化。
@@ -74,8 +75,9 @@ const char* btc_config_section_name(const btc_config_section_iter_t* section);
 extern AudioCodec* g_audio_codec;
 extern OledDisplay* g_oled;
 
-// A2DP Sink（原 mode 2「蓝牙音箱」）开关：协议栈侧已在 overlay/esp-idf 的 bt_target.h
-// 把 BTA_AV_SINK_INCLUDED / BTC_AV_SINK_INCLUDED 置 FALSE，esp_a2d_sink_* 接口和 sink
+// A2DP Sink（原 mode 2「蓝牙音箱」）开关：协议栈侧已在板级 overlay 的
+// overlay/components/bt/host/bluedroid/common/include/common/bt_target.h 把
+// BTA_AV_SINK_INCLUDED / BTC_AV_SINK_INCLUDED 置 FALSE，esp_a2d_sink_* 接口和 sink
 // 控制块整个不进编译，这里必须同步裁掉上层调用，否则链接报 undefined reference。
 // 要恢复音箱模式：两个宏都改回 1 / TRUE 后重新编译。
 #define BT_A2DP_SINK_ENABLED 0
