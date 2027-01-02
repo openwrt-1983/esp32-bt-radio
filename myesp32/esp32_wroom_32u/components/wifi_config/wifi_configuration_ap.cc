@@ -1124,7 +1124,7 @@ void WifiConfigurationAp::StartWebServer(uint8_t max_open_sockets)
     // 收到 HTTP/1.x 立刻 RST，服务端随后在 setsockopt/send 上各报一条错，每 10 秒刷一次日志。
     // 这里直接静默收尾并关连接，既不再打 501，也不再触发 send:104 的噪声。
     httpd_register_err_handler(server_, HTTPD_501_METHOD_NOT_IMPLEMENTED,
-                               [](httpd_req_t* req) -> esp_err_t {
+                               [](httpd_req_t* req, httpd_err_code_t) -> esp_err_t {
                                    httpd_resp_set_status(req, "400 Bad Request");
                                    httpd_resp_set_hdr(req, "Connection", "close");
                                    return httpd_resp_send(req, nullptr, 0);
