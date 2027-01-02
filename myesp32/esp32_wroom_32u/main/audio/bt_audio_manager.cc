@@ -537,6 +537,13 @@ int64_t s_last_autoconn_us = -kAutoconnIntervalUs;         // 负初值：启动
 int s_autoconn_idx = 0;                                    // 轮询候选索引
 int64_t s_manual_disc_us = 0;                              // 手动断开时间戳（0=无）
 uint8_t s_manual_disc_bda[6] = {};
+// 低堆闸门：A2DP 连接过程要在协议栈里分配 AVDT/AVCT 发送队列、SBC 编码状态等，
+// 实测电台在播（PCM 抖动缓冲 + m3u8 读缓冲已占）时再连蓝牙会把内部堆压到
+// free≈350B，BT_OSI malloc(152) 直接失败，随后 fixed_queue_new 建互斥锁拿到 NULL
+// 触发 assert 重启（日志：assert failed: fixed_queue_new fixed_queue.c:52）。
+// 所以连接前先看内部堆，不够就等下一轮，宁可不连也不能重启。
+constexpr size_t kMinHeapToConnect = 24 * 1024;
+int64_t s_last_lowheap_log_us = 0;                         // 低堆日志限流
 
 // 回连候选 = 蓝牙协议栈配对表 ∪ NVS 记忆设备（去重）
 int CollectReconnectCandidates(uint8_t out[][6], int cap) {
@@ -1039,6 +1046,16 @@ void HandleHeartbeat() {
         const int64_t now = esp_timer_get_time();
         if (now - s_last_autoconn_us >= kAutoconnIntervalUs) {
             s_last_autoconn_us = now;
+            // 低堆闸门：不够 24KB 就不发连接请求（否则协议栈分配失败会 assert 重启）
+            const size_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (free_now < kMinHeapToConnect) {
+                if (now - s_last_lowheap_log_us > 5000000LL) {
+                    s_last_lowheap_log_us = now;
+                    ESP_LOGW(TAG, "Auto-reconnect deferred: internal heap %u < %u",
+                             (unsigned)free_now, (unsigned)kMinHeapToConnect);
+                }
+                return;
+            }
             uint8_t cands[16][6];
             int n = CollectReconnectCandidates(cands, 16);
             if (n > 0) {
@@ -1272,6 +1289,14 @@ void HandleConnect(const uint8_t* bda) {
         return;
     }
     memcpy(s_peer_bda, bda, 6);
+    // 低堆闸门：同自动回连，堆不够时不发连接（避免 fixed_queue_new assert 重启）
+    const size_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (free_now < kMinHeapToConnect) {
+        ESP_LOGW(TAG, "Connect refused: internal heap %u < %u, try again later",
+                 (unsigned)free_now, (unsigned)kMinHeapToConnect);
+        SetError("low heap, connect deferred");
+        return;
+    }
     esp_err_t err = ESP_FAIL;
     for (int attempt = 1; attempt <= 3; ++attempt) {
         err = esp_a2d_source_connect(s_peer_bda);

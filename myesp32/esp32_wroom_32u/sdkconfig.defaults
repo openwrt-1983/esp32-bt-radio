@@ -32,12 +32,16 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240
 # stalled、getaddrinfo()=202、反复断 WiFi 重连）；照搬纯电台参考工程 24/16/8 则
 # 在叠加蓝牙发射时把堆切碎（largest_block 掉破 1040，SBC malloc 4112/1040 刷屏）。
 # 折中 12/8/6：仍是 4/4/4 的 3 倍、BA 窗 6 不会卡死，同时给蓝牙腾出约 30KB。
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=3
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=5
 # RX_BA_WIN 必须 <= DYNAMIC_RX_BUFFER_NUM，否则 wifi_init.c #error 编译失败
-CONFIG_ESP_WIFI_RX_BA_WIN=6
+CONFIG_ESP_WIFI_RX_BA_WIN=5
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=2
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=6
+# WiFi 代码不放 IRAM：ESP32 的 IRAM 与 DRAM 共用同一片 SRAM，搬回 Flash 执行
+# 能直接给内部堆多腾出几 KB，而内部堆正是 A2DP 连接时最先见底的东西
+# CONFIG_ESP_WIFI_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_RX_IRAM_OPT is not set
 
 # --- TLS 非对称缓冲（省 ~12KB） ---
 CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
@@ -49,7 +53,7 @@ CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
 # 浏览器收得稍慢就撑满 TCP 窗口 → send_wait_timeout=15s 卡死 → 页面转圈/不加载。
 # 24576 在叠加蓝牙发射时与 m3u8 双分片槽(各32KB)+WiFi 缓冲争堆，折中 16384 仍远大于
 # 首页分块(1024B)，页面不转圈，同时给蓝牙腾出约 8KB/连接
-CONFIG_LWIP_TCP_WND_DEFAULT=8192
+CONFIG_LWIP_TCP_WND_DEFAULT=6144
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=5760
 
 # --- 经典蓝牙（BR/EDR）A2DP：配网页三模式开关；默认 mode 0 会在启动时 esp_bt_mem_release 归还内存 ---
