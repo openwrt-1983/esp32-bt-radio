@@ -519,6 +519,9 @@ void RadioPlayer::Play(const std::string& name, const std::string& url) {
         cv_.notify_all();
     }
     auto generation = generation_.load();
+    // 把开机预留的连续内存还给堆：本次起播要一次性拿走约 20KB，否则 20KB 余量会被
+    // 打到几百字节，蓝牙协议栈 152B 的分配都会失败（实测 BT_OSI malloc failed）
+    radio_play_reserve::ReleaseOnce();
     auto* ctx = new RadioTaskContext{this, generation, name, url};
     ESP_LOGI(TAG, "Play: %s (%s), gen=%u", name.c_str(), url.c_str(), generation);
     if (xTaskCreate([](void* arg) {
@@ -1008,5 +1011,55 @@ void RadioPlayer::Stop() {
     s_last_sample_rate.store(0);
     cv_.notify_all();
     if (auto* codec = g_audio_codec) codec->EnableOutput(false);
+    // 停播后把储备块补回去（此时播放缓冲已释放，堆最宽松），供下次起播归还
+    radio_play_reserve::RestoreIfIdle();
 }
 RadioPlayer::RadioPlayer() = default;
+
+// ---------------- 播放起步储备块 ----------------
+// 起播瞬间要一次性分配约 20KB（PCM 抖动缓冲 8KB + 解码/输出任务栈约 8KB + http 2KB），
+// 实测会让内部堆从 20KB 掉到 568B，连蓝牙协议栈 152B 的小分配都失败 → SBC 断帧 +
+// wifi 丢包。这里在开机（堆最完整、连续块最大）时先扣住 16KB，起播时归还，停播后补回；
+// 总量不变，但保证起播那一下拿到的是连续块。
+namespace radio_play_reserve {
+namespace {
+constexpr size_t kReserveBytes = 16 * 1024;
+void* s_block = nullptr;
+std::mutex s_mu;
+}  // namespace
+
+void Reserve() {
+    std::lock_guard<std::mutex> lock(s_mu);
+    if (s_block) return;
+    s_block = heap_caps_malloc(kReserveBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    ESP_LOGI("RadioReserve", "play reserve %u B: %s (free=%u largest=%u)",
+             (unsigned)kReserveBytes, s_block ? "ok" : "FAILED",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+}
+
+void ReleaseOnce() {
+    std::lock_guard<std::mutex> lock(s_mu);
+    if (!s_block) return;
+    heap_caps_free(s_block);
+    s_block = nullptr;
+    ESP_LOGI("RadioReserve", "released for playback (free=%u largest=%u)",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+}
+
+void RestoreIfIdle() {
+    std::lock_guard<std::mutex> lock(s_mu);
+    if (s_block) return;
+    // 堆不够就不硬占，避免反过来把蓝牙/网页挤死
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < kReserveBytes + 12 * 1024) {
+        return;
+    }
+    s_block = heap_caps_malloc(kReserveBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (s_block) {
+        ESP_LOGI("RadioReserve", "restored after stop (free=%u largest=%u)",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    }
+}
+}  // namespace radio_play_reserve

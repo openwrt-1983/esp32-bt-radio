@@ -454,6 +454,10 @@ extern "C" void app_main(void) {
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 
+    // 起播储备块：必须在蓝牙栈/网页起来之前扣，此时内部堆最完整、连续块最大。
+    // 起播瞬间要一次性分配约 20KB，实测会把堆打到 568B，连蓝牙 152B 都失败。
+    radio_play_reserve::Reserve();
+
     // 蓝牙（配网页「蓝牙」页切换，保存在 NVS bt/mode）：
     //   mode 0 关闭并归还蓝牙预留内存；mode 1 网络电台→蓝牙耳机。
     BtAudioStart();

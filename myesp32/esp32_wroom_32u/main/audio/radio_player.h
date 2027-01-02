@@ -41,4 +41,15 @@ private:
 // 全局停止检查函数（供模块调用）
 bool RadioPlayer_IsStopped(unsigned generation);
 
+// 播放起步储备块：按"播放"的那一刻要一次性分配约 20KB（PCM 抖动缓冲 + 解码/输出
+// 两个任务栈 + http client），实测会把内部堆从 20KB 直接打到 568B，连蓝牙协议栈
+// 152B 的小分配都失败，于是 SBC 断帧、wifi 丢包。
+// 做法：开机堆还很完整时先扣住一块连续内存，开播瞬间归还给它，停播后再补回去。
+// 总量不变，但保证开播那一下一定能拿到连续块。
+namespace radio_play_reserve {
+void Reserve();        // 开机尽早调用（蓝牙栈起来之前，此时堆最完整）
+void ReleaseOnce();    // 播放开始处调用：把储备块还给堆
+void RestoreIfIdle();  // 停止播放后调用：补回储备块，供下次播放使用
+}  // namespace radio_play_reserve
+
 #endif
