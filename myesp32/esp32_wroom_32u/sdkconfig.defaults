@@ -55,6 +55,12 @@ CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
 # 首页分块(1024B)，页面不转圈，同时给蓝牙腾出约 8KB/连接
 CONFIG_LWIP_TCP_WND_DEFAULT=5120
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=4096
+# LittleFS 读缓存 4096->2048（首页 57KB 靠它喂 chunk，2048 仍够顺序读，省 2KB）
+CONFIG_LITTLEFS_CACHE_SIZE=2048
+# httpd 每会话请求头缓冲 1024->512（浏览器 GET 头远小于 512，省 512B/会话）
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=512
+# 任务栈高水位统计（内部堆里唯一还没量过的一块，先量再收）
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 
 # --- 经典蓝牙（BR/EDR）A2DP：配网页三模式开关；默认 mode 0 会在启动时 esp_bt_mem_release 归还内存 ---
 CONFIG_BT_ENABLED=y

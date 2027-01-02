@@ -395,6 +395,21 @@ static void web_control_init() {
     WifiConfigurationAp::InitLogCapture();
 }
 
+// 打印各任务栈的历史最低余量（high-water mark），用来判断哪些栈给大了。
+// 需要 CONFIG_FREERTOS_USE_TRACE_FACILITY=y（uxTaskGetSystemState）。
+static void log_task_stack_watermarks(void) {
+    static TaskStatus_t tasks[20];
+    UBaseType_t n = uxTaskGetSystemState(tasks, 20, nullptr);
+    char line[256];
+    int off = 0;
+    for (UBaseType_t i = 0; i < n && off < (int)sizeof(line) - 32; ++i) {
+        off += snprintf(line + off, sizeof(line) - off, "%s=%u ",
+                        tasks[i].pcTaskName,
+                        (unsigned)(tasks[i].usStackHighWaterMark * sizeof(StackType_t)));
+    }
+    ESP_LOGI(TAG, "task stack free (B): %s", line);
+}
+
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "=== ESP32-BT-Radio IDF boot ===");
 
@@ -476,6 +491,7 @@ extern "C" void app_main(void) {
     }
 
     // 主循环
+    uint32_t tick = 0;
     while (true) {
         // min = esp_get_minimum_free_heap_size()，开机以来的历史最低点：
         // 页面上看到的瞬时值常常错过最紧那一刻（浏览器拉页面、蓝牙连接瞬间），
@@ -484,6 +500,9 @@ extern "C" void app_main(void) {
                  (unsigned)esp_get_free_heap_size(),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT),
                  (unsigned)esp_get_minimum_free_heap_size());
+        // 每 60s 打一次各任务栈的历史最低余量（单位：word，×4 = 字节），
+        // 用来判断哪些栈是按经验给大了、可以安全收紧 —— 这是内部堆里唯一还没量过的池。
+        if (++tick % 6 == 0) log_task_stack_watermarks();
         vTaskDelay(pdMS_TO_TICKS(10000));
     }
 }
