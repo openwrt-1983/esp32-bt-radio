@@ -299,10 +299,11 @@ ensure_sdkconfig CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240 y
 ensure_sdkconfig CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 240
 ensure_sdkconfig_unset CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160
 ensure_sdkconfig_unset CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_80
-# 单核 + IRAM 并入堆：老构建目录 sdkconfig 持久保留，必须显式钉住才生效
-# （FREERTOS_UNICORE 会 select ESP_SYSTEM_SINGLE_CORE_MODE，IRAM 并堆依赖它）
-ensure_sdkconfig CONFIG_FREERTOS_UNICORE y
-ensure_sdkconfig CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY y
+# 双核：老构建目录可能残留上次的单核+IRAM并堆=y，显式关掉恢复双核
+# （单核下蓝牙 SBC 编码霸占唯一 CPU0 触发 IDLE0 WDT，且 IRAM 并堆区蓝牙吃不到）
+ensure_sdkconfig_unset CONFIG_FREERTOS_UNICORE
+ensure_sdkconfig_unset CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY
+ensure_sdkconfig_unset CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE
 # WiFi 动态缓冲折中 12/8/BA6：4/4/4 会在 m3u8 拉流时 AMPDU 窗撑满，24/16/8 则叠加蓝牙
 # 发射时把堆切碎（SBC malloc 1040 刷屏）。折中兼顾两者，老构建目录同样钉住。
 ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM 12

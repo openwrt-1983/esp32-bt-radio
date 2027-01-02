@@ -978,7 +978,9 @@ static bool HttpProbeOnce() {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return false;
     bool ok = false;
-    struct timeval tv = { .tv_sec = 3, .tv_usec = 0 };
+    // 蓝牙发射 SBC 编码 + 电台拉流并发时 CPU 短时占满，/heap 探测 3s 会误超时
+    // （实测探测失败时堆仍有 22k/largest 18k，httpd 并未挂）；放宽到 5s 减少误判
+    struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     struct sockaddr_in addr = {};
@@ -1006,12 +1008,15 @@ static void HttpWatchdogTask(void*) {
         if (!self || !self->IsPortalRunning()) { fails = 0; continue; }
         if (HttpProbeOnce()) { fails = 0; continue; }
         fails++;
-        ESP_LOGW(TAG, "httpd self-probe failed %d/2 (free=%u largest=%u)",
+        ESP_LOGW(TAG, "httpd self-probe failed %d/3 (free=%u largest=%u)",
                  fails,
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        if (fails >= 2) {
-            ESP_LOGE(TAG, "httpd unreachable for ~20s, rebuilding web server (no reboot)");
+        // 播放期蓝牙发射抢占 CPU 会造成探测偶发超时，2 次就重建过于激进：
+        // StopPortal+EnsurePortal 会额外吃掉 ~4KB 任务栈+会话结构并打断在途网页请求，
+        // 反过来加剧堆抖动。放宽到连续 3 次（~30s）才重建，避免误判雪上加霜。
+        if (fails >= 3) {
+            ESP_LOGE(TAG, "httpd unreachable for ~30s, rebuilding web server (no reboot)");
             self->StopPortal();
             vTaskDelay(pdMS_TO_TICKS(500));
             self->EnsurePortal();
