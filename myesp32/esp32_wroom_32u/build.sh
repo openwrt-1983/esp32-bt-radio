@@ -200,12 +200,11 @@ ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 12
 # 与 sdkconfig.defaults 一起钉住参考工程的稳定值
 ensure_sdkconfig CONFIG_LWIP_TCP_WND_DEFAULT 5120
 ensure_sdkconfig CONFIG_LWIP_TCP_SND_BUF_DEFAULT 4096
-# LittleFS 读缓存 4096->2048（省 2KB）；httpd 每会话请求头缓冲 1024->512（省 512B/会话）
-ensure_sdkconfig CONFIG_LITTLEFS_CACHE_SIZE 2048
 # httpd 请求头缓冲必须 1024：浏览器 GET 头实测 600~900B，512 会直接打不开页面
 ensure_sdkconfig CONFIG_HTTPD_MAX_REQ_HDR_LEN 1024
-# 任务栈高水位统计（uxTaskGetSystemState 依赖）
-ensure_sdkconfig CONFIG_FREERTOS_USE_TRACE_FACILITY y
+# 回滚残留：老构建目录里可能留着上一版的 LittleFS 半缓存与任务栈统计标记，显式纠回
+ensure_sdkconfig CONFIG_LITTLEFS_CACHE_SIZE 4096
+ensure_sdkconfig_unset CONFIG_FREERTOS_USE_TRACE_FACILITY
 # CPU 占用率统计（GetCpuUsedPercent 依赖 ulTaskGetIdleRunTimeCounter，不开则网页永远显示已用 0%）
 ensure_sdkconfig CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS y
 # CPU 主频 240MHz（老构建目录沿用 160 时也要钉住；choice 项 240 要置 y、160 要 unset）
