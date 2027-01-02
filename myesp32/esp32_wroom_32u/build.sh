@@ -225,7 +225,7 @@ ensure_sdkconfig_unset CONFIG_ESP_WIFI_RX_IRAM_OPT
 # 发包缓冲 8->6：实测连蓝牙后 free heap 只剩 1.4KB、BT_OSI malloc 152B 都失败、
 # wifi 打印 "m f null" 丢包，说明收/发+httpd 槽位叠加超了。收发缓冲的收侧保持 12
 # （降了会撑满 AMPDU 窗），只砍发侧峰值。
-ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 6
+ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 4
 # 蓝牙协议栈省内存（老构建目录沿用旧 sdkconfig 时也要钉住）
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN 1
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN 0

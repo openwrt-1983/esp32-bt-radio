@@ -151,7 +151,8 @@ static inline int16_t GainClip(float x) {
 // ---------------------------------------------------------------- 常量
 // 蓝牙发射环形缓冲：85 ms 已足够吸收网络/A2DP 的抖动，再大只会挤占本来就紧张的
 // 内部堆连续块（实测 8192 样本=16KB 时，Helix AAC 解码器要的 20.7KB 连续块直接拿不到）。
-constexpr int kSrcRingSize = 4096;     // 8192 B，48 kHz 单声道约 85 ms（只按 mode1 分配）
+constexpr int kSrcRingSize = 3072;     // 6144 B，48 kHz 单声道约 64 ms（只按 mode1 分配）
+                                       // 4096(85ms) 时电台在播只剩 2KB 堆，回退到 64ms 换 2KB
 constexpr int kSrcRingSizeMid = 2048;  // 分配失败回退：约 43 ms
 constexpr int kSrcRingSizeMin = 1024;  // 再失败回退：约 21 ms
 constexpr int kMaxDevices = 24;

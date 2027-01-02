@@ -860,7 +860,10 @@ void WifiConfigurationAp::EnsurePortal()
     // 但实测：蓝牙 A2DP 连上后 free heap 会从 29KB 掉到 1.4KB，9 槽（每槽 564B 头
     // 缓冲 + 1KB scratch）反而把最后一点余量吃光，导致 "Unable to allocate the
     // scratch buffer" → 431 → 自探测判定不可达。改为 6 槽，配合 lru_purge 够浏览器用。
-    StartWebServer(6);
+    // 槽位 6→4：每个会话要占 564B 头缓冲 + 1KB scratch，电台在播 + 蓝牙发射时
+    // 内部堆只剩 2~6KB，这两个槽就是压垮 m3u8 读缓冲（2KB 连续块）的最后一根稻草。
+    // 4 槽够「一个页面 + 一个轮询」用，浏览器并行请求多时按 LRU 排队即可。
+    StartWebServer(4);
 }
 
 // 【xg8】停止配网 Web 服务（事件处理器保持注册，析构才注销）。
