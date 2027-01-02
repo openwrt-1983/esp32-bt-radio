@@ -17,7 +17,9 @@
 #include "bt_audio_manager.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -142,7 +144,9 @@ static inline int16_t GainClip(float x) {
 
 // ---------------------------------------------------------------- 常量
 constexpr int kSinkRingSize = 4096;    // 8192 B，48 kHz 立体声约 43 ms（int16 计数）
-constexpr int kSrcRingSize = 2048;     // 4096 B，48 kHz 单声道约 43 ms（只按 mode1 分配）
+constexpr int kSrcRingSize = 8192;     // 16384 B，48 kHz 单声道约 170 ms（只按 mode1 分配）
+constexpr int kSrcRingSizeMid = 4096;  // 分配失败回退：约 85 ms
+constexpr int kSrcRingSizeMin = 2048;  // 再失败回退：约 43 ms
 constexpr int kSinkChunk = 240;        // 每次写 I2S 的帧数（240 帧 = 5 ms @48k，480 个 int16）
 constexpr int kMaxDevices = 24;
 constexpr int kMaxNameLen = 48;
@@ -240,8 +244,10 @@ int s_sink_head = 0, s_sink_tail = 0, s_sink_count = 0;
 std::mutex s_sink_mutex;
 
 int16_t* s_src_ring = nullptr;
+int s_src_ring_cap = 0;   // 实际分配到的容量（malloc 失败时逐级回退）
 int s_src_head = 0, s_src_tail = 0, s_src_count = 0;
 std::mutex s_src_mutex;
+std::condition_variable s_src_cv;   // 蓝牙发射静音本地时，用消费节奏给解码线程做背压
 
 std::atomic<int> s_sink_rate{44100};
 std::atomic<int> s_sink_ch{2};
@@ -592,23 +598,43 @@ void SinkRingClear() {
 }
 
 void SrcRingPush(const int16_t* d, int n) {
-    if (!s_src_ring || n <= 0) return;
-    if (!s_src_mutex.try_lock()) return;   // 音频线程不阻塞，抢不到锁就丢这一帧
+    if (!s_src_ring || s_src_ring_cap <= 0 || n <= 0) return;
+    // 蓝牙发射且本地喇叭已静音时，I2S 不再提供 48 kHz 节拍，这里必须由 A2DP 的
+    // 44.1 kHz 消费节奏给解码线程做背压；否则解码会按网络到达速度猛跑，把环冲爆后
+    // 在两次网络突发之间欠载，表现为“连蓝牙就卡住/很卡”。
+    const bool pace = s_source_mute_local.load(std::memory_order_relaxed) &&
+                      s_hook_mode.load(std::memory_order_relaxed) == 1;
+    std::unique_lock<std::mutex> lock(s_src_mutex, std::defer_lock);
+    if (!pace) {
+        if (!lock.try_lock()) return;   // 本地还在出声：I2S 是节拍器，这里只做旁路拷贝
+    } else {
+        lock.lock();
+        // 等消费端腾出足够空间（按本帧长度等，避免每次只等 1 个样本又立刻覆盖丢帧）；
+        // 200 ms 超时后仍按“满则覆盖最旧”继续，避免耳机暂停时永久卡死。
+        const int need = (n < s_src_ring_cap) ? n : s_src_ring_cap;
+        s_src_cv.wait_for(lock, std::chrono::milliseconds(200), [&] {
+            return s_src_count + need <= s_src_ring_cap ||
+                   !s_source_mute_local.load(std::memory_order_relaxed) ||
+                   s_hook_mode.load(std::memory_order_relaxed) != 1;
+        });
+    }
     for (int i = 0; i < n; ++i) {
-        if (s_src_count >= kSrcRingSize) {
-            s_src_tail = (s_src_tail + 1) % kSrcRingSize;
+        if (s_src_count >= s_src_ring_cap) {
+            s_src_tail = (s_src_tail + 1) % s_src_ring_cap;
             --s_src_count;
         }
         s_src_ring[s_src_head] = d[i];
-        s_src_head = (s_src_head + 1) % kSrcRingSize;
+        s_src_head = (s_src_head + 1) % s_src_ring_cap;
         ++s_src_count;
     }
-    s_src_mutex.unlock();
 }
 
 void SrcRingClear() {
-    std::lock_guard<std::mutex> lock(s_src_mutex);
-    s_src_head = s_src_tail = s_src_count = 0;
+    {
+        std::lock_guard<std::mutex> lock(s_src_mutex);
+        s_src_head = s_src_tail = s_src_count = 0;
+    }
+    s_src_cv.notify_all();   // 唤醒可能正等空间的解码线程
 }
 
 // ---------------------------------------------------------------- 输出钩子
@@ -727,14 +753,17 @@ void SrcRefillChunk() {
             powf(10.0f, (static_cast<float>(v) - 100.0f) * 0.25f / 20.0f);
     }
     int n = 0;
-    if (s_src_ring) {
-        std::lock_guard<std::mutex> lock(s_src_mutex);
-        while (n < static_cast<int>(sizeof(s_src_chunk) / sizeof(s_src_chunk[0])) && s_src_count > 0) {
-            int16_t v = s_src_ring[s_src_tail];
-            s_src_tail = (s_src_tail + 1) % kSrcRingSize;
-            --s_src_count;
-            s_src_chunk[n++] = Clamp16(static_cast<float>(v) * s_src_gain);
+    if (s_src_ring && s_src_ring_cap > 0) {
+        {
+            std::lock_guard<std::mutex> lock(s_src_mutex);
+            while (n < static_cast<int>(sizeof(s_src_chunk) / sizeof(s_src_chunk[0])) && s_src_count > 0) {
+                int16_t v = s_src_ring[s_src_tail];
+                s_src_tail = (s_src_tail + 1) % s_src_ring_cap;
+                --s_src_count;
+                s_src_chunk[n++] = Clamp16(static_cast<float>(v) * s_src_gain);
+            }
         }
+        if (n > 0) s_src_cv.notify_one();   // 已腾出空间，唤醒等背压的解码线程
     }
     s_src_chunk_len = n;
     s_src_chunk_pos = 0;
@@ -823,6 +852,7 @@ void UpdateHookMode() {
     }
     s_source_mute_local.store(mode == 1 && s_connected && s_audio_started);
     int old = s_hook_mode.exchange(mode);
+    s_src_cv.notify_all();   // 静音状态/模式变化后，唤醒可能正等背压的解码线程
     if (old != mode) {
         ESP_LOGI(TAG, "Audio route -> %d (0 off, 1 source tap, 2 sink play)", mode);
     }
@@ -960,6 +990,7 @@ void StopProfile() {
         }
         s_role_state = RS_DEINITING;
     }
+    s_src_cv.notify_all();   // 停 profile 时唤醒等背压的线程，避免卡在 SrcRingPush
 }
 
 void StartProfile(int role) {
@@ -1880,12 +1911,24 @@ void BtAudioStart() {
     // 按角色只分配实际用到的音频环形缓冲：发射(mode1)只要 src 环，音箱(mode2)只要 sink 环。
     // 以前两个 8KB 环无条件同时 malloc，白占 8~12KB 内部堆，给电台播放（无 PSRAM）添堵。
     if (saved == 1) {
-        s_src_ring = static_cast<int16_t*>(malloc(kSrcRingSize * sizeof(int16_t)));
+        // 优先 170 ms，内部堆紧张时逐级回退到 85 ms / 43 ms，保证蓝牙发射至少能起来。
+        int cap = kSrcRingSize;
+        s_src_ring = static_cast<int16_t*>(malloc(cap * sizeof(int16_t)));
         if (!s_src_ring) {
-            ESP_LOGE(TAG, "Src audio ring alloc failed (%d B)", (int)(kSrcRingSize * sizeof(int16_t)));
+            cap = kSrcRingSizeMid;
+            s_src_ring = static_cast<int16_t*>(malloc(cap * sizeof(int16_t)));
+        }
+        if (!s_src_ring) {
+            cap = kSrcRingSizeMin;
+            s_src_ring = static_cast<int16_t*>(malloc(cap * sizeof(int16_t)));
+        }
+        if (!s_src_ring) {
+            ESP_LOGE(TAG, "Src audio ring alloc failed (%d B)", (int)(kSrcRingSizeMin * sizeof(int16_t)));
             s_started.store(false);
             return;
         }
+        s_src_ring_cap = cap;
+        ESP_LOGI(TAG, "Src audio ring: %d samples (%d ms @48k)", cap, cap * 1000 / 48000);
     } else if (saved == 2) {
         s_sink_ring = static_cast<int16_t*>(malloc(kSinkRingSize * sizeof(int16_t)));
         if (!s_sink_ring) {

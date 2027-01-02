@@ -1920,7 +1920,7 @@ radio_dir_unreachable: 'Global directory (overseas) unreachable; use Qingting FM
 my_stations: 'My Stations',
 add_station: 'Add to my stations',
 radio_empty: 'No stations yet, search above and add',
-ft_heap: 'Heap (internal)',
+ft_heap: 'Internal dynamic heap (excl. static/BT reserve)',
 ft_psram: 'PSRAM',
 ft_cpu: 'CPU',
 ft_net: 'Network',
@@ -2791,7 +2791,7 @@ radio_dir_unreachable: '全球电台目录（境外）当前不可达，请使�
 my_stations: '我的电台',
 add_station: '添加到我的电台',
 radio_empty: '还没有电台，先在上方搜索并添加',
-ft_heap: '内部堆内存',
+ft_heap: '内部动态堆（不含静态/蓝牙预留）',
 ft_cpu: 'CPU',
 ft_net: '网络',
 advanced_tab: '高级',
@@ -3040,7 +3040,7 @@ savedListContainer.style.display = savedSsids.length > 0 ? 'block' : 'none';
 * 提交顺序调整到设备（顺序即连接优先级，第一项优先）
 */
 function moveSaved(index, dir) {
-fetch('/saved/move?index=' + index + '&dir=' + dir, { cache: 'no-store' })
+fetch('/saved/move?index=' + index + '&dir=' + dir, { method: 'POST', headers: { 'X-Requested-With': 'ats-mini' }, cache: 'no-store' })
 .then(response => response.json())
 .then(() => loadSavedList())
 .catch(() => loadSavedList());
@@ -3066,7 +3066,7 @@ function deleteItem(item, index) {
 item.disabled = true;
 savedSsids.splice(index, 1);
 renderSavedList();
-fetch('/saved/delete?index=' + index)
+fetch('/saved/delete?index=' + index, { method: 'POST', headers: { 'X-Requested-With': 'ats-mini' } })
 .then(response => response.json())
 .catch(() => {});
 }
@@ -3075,7 +3075,7 @@ fetch('/saved/delete?index=' + index)
 */
 function setDefaultItem(item, index) {
 item.disabled = true;
-fetch('/saved/set_default?index=' + index)
+fetch('/saved/set_default?index=' + index, { method: 'POST', headers: { 'X-Requested-With': 'ats-mini' } })
 .then(response => response.json())
 .then(data => {
 loadSavedList();
@@ -3782,7 +3782,7 @@ if (el) el.textContent = screenOff.value + ' ' + (lang.debug_min_unit || 'min');
 }
 if (status) {
 const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
-set('dl-heap', '已用 ' + (status.heap_used ?? '—') + ' KiB / 空闲 ' + (status.heap_free ?? '—') + ' KiB');
+set('dl-heap', '已用 ' + (status.heap_used ?? '—') + ' / 空闲 ' + (status.heap_free ?? '—') + ' / 总计 ' + (status.heap_total ?? '—') + ' KiB · 最大连续 ' + (status.heap_largest ?? '—') + ' KiB · 历史最低 ' + (status.heap_min ?? '—') + ' KiB');
 set('dl-psram', '已用 ' + (status.psram_used ?? '—') + ' KiB / 空闲 ' + (status.psram_free ?? '—') + ' KiB');
 const psramRow = document.getElementById('dl-psram-row');
 if (psramRow) psramRow.style.display = status.has_psram === true ? '' : 'none';
@@ -3958,8 +3958,8 @@ deviceRestarting = false;
 if (btn) btn.disabled = false;
 }, 6000);
 try {
-const resp = await fetch('/restart', { cache: 'no-store' });
-console.log('[restart] GET /restart ->', resp.status);
+const resp = await fetch('/restart', { method: 'POST', headers: { 'X-Requested-With': 'ats-mini' }, cache: 'no-store' });
+console.log('[restart] POST /restart ->', resp.status);
 if (!resp.ok) throw new Error('HTTP ' + resp.status);
 } catch (e) {
 // 设备重启会立刻断开连接，fetch 抛 TypeError 属正常；6 秒后标志复位，可再点重试
@@ -5425,7 +5425,7 @@ if (el) el.textContent = text;
 setText('st-battery', data.battery ? data.battery : translate('st_battery_none'));
 setText('st-playing', deviceStateText(data.playing));
 const footer = {
-'ft-heap': '已用 ' + (data.heap_used ?? '—') + ' KiB / 空闲 ' + (data.heap_free ?? '—') + ' KiB',
+'ft-heap': '已用 ' + (data.heap_used ?? '—') + ' / 空闲 ' + (data.heap_free ?? '—') + ' / 总计 ' + (data.heap_total ?? '—') + ' KiB · 最大连续 ' + (data.heap_largest ?? '—') + ' KiB · 历史最低 ' + (data.heap_min ?? '—') + ' KiB',
 'ft-psram': '已用 ' + (data.psram_used ?? '—') + ' KiB / 空闲 ' + (data.psram_free ?? '—') + ' KiB',
         'ft-cpu': '频率 ' + (data.cpu_mhz ?? '—') + ' MHz / 已用 ' + (data.cpu_used ?? '—') + ' % / 空闲 ' + (data.cpu_free ?? '—') + ' %',
         'ft-net': '当前 ' + (data.ssid || translate('st_not_connected')) + ' / 上传 ' + fmtSpeed(data.up_speed) + ' / 下载 ' + fmtSpeed(data.down_speed)

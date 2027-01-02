@@ -70,6 +70,20 @@ static bool BtReadJsonBody(httpd_req_t* req, char* buf, size_t cap)
     return true;
 }
 
+// 状态变更接口（重启、删除/排序已保存 WiFi）只接受本页 JS 发起的 POST。
+// 浏览器跨站表单/图片无法带自定义头，fetch 跨源带该头会触发预检，而本服务不返回 CORS 头，
+// 因此可以挡住最常见的 CSRF；同源页面由前端统一带上 X-Requested-With。
+static bool RequireUiRequest(httpd_req_t* req)
+{
+    char v[16] = {0};
+    if (httpd_req_get_hdr_value_str(req, "X-Requested-With", v, sizeof(v)) == ESP_OK &&
+        strcmp(v, "ats-mini") == 0) {
+        return true;
+    }
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing UI request header");
+    return false;
+}
+
 static esp_err_t BtSendJson(httpd_req_t* req, const char* body)
 {
     httpd_resp_set_type(req, "application/json");
@@ -496,7 +510,14 @@ err_t TrafficHookedInput(struct pbuf* p, struct netif* n) {
             return h.orig_input(p, n);
         }
     }
-    // 没有匹配记录（接口销毁竞态窗口）：丢弃，不递归调用自身
+    // 接口重建的竞态窗口：记录还没跟上，但 WiFi 接口的 orig 都是同一个 tcpip_input，
+    // 退回到任一已记录的 orig，绝不在这里丢包（旧实现 pbuf_free 会直接断网）。
+    for (auto& h : s_traffic_hooks) {
+        if (h.orig_input) {
+            s_traffic_rx.fetch_add(p->tot_len, std::memory_order_relaxed);
+            return h.orig_input(p, n);
+        }
+    }
     pbuf_free(p);
     return ERR_IF;
 }
@@ -504,6 +525,12 @@ err_t TrafficHookedInput(struct pbuf* p, struct netif* n) {
 err_t TrafficHookedLinkoutput(struct netif* n, struct pbuf* p) {
     for (auto& h : s_traffic_hooks) {
         if (h.n == n && h.orig_linkoutput) {
+            s_traffic_tx.fetch_add(p->tot_len, std::memory_order_relaxed);
+            return h.orig_linkoutput(n, p);
+        }
+    }
+    for (auto& h : s_traffic_hooks) {
+        if (h.orig_linkoutput) {
             s_traffic_tx.fetch_add(p->tot_len, std::memory_order_relaxed);
             return h.orig_linkoutput(n, p);
         }
@@ -517,8 +544,9 @@ void EnsureTrafficHooks() {
     for (int i = 0; i < kMaxNetifHooks; ++i) {
         struct netif* n = netif_find(kNames[i]);
         if (n == nullptr) {
-            // 接口下线：清除记录（orig 指针随 netif 一并失效）
-            s_traffic_hooks[i] = TrafficHook{};
+            // 接口暂时下线：保留原记录。hook 仍挂在该 netif 上，若这里把记录清空，
+            // 重建窗口内到达的包会匹配不到 orig 而被直接丢弃；等接口回来后会走下面的
+            // “指针变化 → 重新挂载并更新 orig”分支。
             continue;
         }
         if (s_traffic_hooks[i].n == n &&
@@ -1345,8 +1373,9 @@ setInterval(pull, 1500);
     // Register the /saved/set_default URI
     httpd_uri_t saved_set_default = {
         .uri = "/saved/set_default",
-        .method = HTTP_GET,
+        .method = HTTP_POST,
         .handler = [](httpd_req_t *req) -> esp_err_t {
+            if (!RequireUiRequest(req)) return ESP_OK;
             std::string uri = req->uri;
             auto pos = uri.find("?index=");
             if (pos != std::string::npos) {
@@ -1368,8 +1397,9 @@ setInterval(pull, 1500);
     // Register the /saved/delete URI
     httpd_uri_t saved_delete = {
         .uri = "/saved/delete",
-        .method = HTTP_GET,
+        .method = HTTP_POST,
         .handler = [](httpd_req_t *req) -> esp_err_t {
+            if (!RequireUiRequest(req)) return ESP_OK;
             std::string uri = req->uri;
             auto pos = uri.find("?index=");
             if (pos != std::string::npos) {
@@ -1391,8 +1421,9 @@ setInterval(pull, 1500);
     // GET /saved/move?index=N&dir=up|down -> 与相邻已保存 WiFi 交换顺序（顺序即连接优先级，第一项优先）
     httpd_uri_t saved_move = {
         .uri = "/saved/move",
-        .method = HTTP_GET,
+        .method = HTTP_POST,
         .handler = [](httpd_req_t *req) -> esp_err_t {
+            if (!RequireUiRequest(req)) return ESP_OK;
             std::string uri = req->uri;
             int index = -1;
             int delta = 0;
@@ -1742,6 +1773,8 @@ setInterval(pull, 1500);
             // heap_total - heap_free 为负 → 页面显示“已用 0 KiB / 空闲 593 KiB”。
             size_t heap_total = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
             size_t heap_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+            size_t heap_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            size_t heap_min = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
             uint32_t heap_used = (heap_total > heap_free) ? (uint32_t)((heap_total - heap_free) / 1024) : 0;
             // PSRAM 自动检测：只有真正存在外部堆（SPIRAM）时前端才显示这一行
             bool has_psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
@@ -1792,13 +1825,14 @@ setInterval(pull, 1500);
                 }
                 ssid_esc[j] = '\0';
             }
-            char buf[1024];
+            char buf[1280];
             snprintf(buf, sizeof(buf),
                 "{\"ip\":\"%s\",\"mac\":\"%s\",\"mode\":\"%s\","
                 "\"version\":\"%s\",\"time\":\"%s\",\"uptime\":%lu,"
                 "\"playing\":\"%s\",\"battery\":\"%s\","
                 "\"ssid\":\"%s\",\"rssi\":%d,"
-                "\"heap_used\":%lu,\"heap_free\":%lu,"
+                "\"heap_used\":%lu,\"heap_free\":%lu,\"heap_total\":%lu,"
+                "\"heap_largest\":%lu,\"heap_min\":%lu,"
                 "\"has_psram\":%s,\"psram_used\":%lu,\"psram_free\":%lu,"
                 "\"cpu_mhz\":%d,\"cpu_used\":%d,\"cpu_free\":%d,"
                 "\"cpu_temp\":%.1f,\"has_cpu_temp\":%s,"
@@ -1810,6 +1844,8 @@ setInterval(pull, 1500);
                 playing, battery,
                 ssid_esc, rssi,
                 (unsigned long)heap_used, (unsigned long)(heap_free / 1024),
+                (unsigned long)(heap_total / 1024),
+                (unsigned long)(heap_largest / 1024), (unsigned long)(heap_min / 1024),
                 has_psram ? "true" : "false",
                 (unsigned long)psram_used, (unsigned long)psram_free,
                 cpu_mhz, cpu_used, cpu_free,
@@ -1832,9 +1868,10 @@ setInterval(pull, 1500);
     // 原来用 xTaskCreate 起 deferred_restart 任务且不检查返回值：任务创建失败时
     // 只回了 "restarting" 却永远不会重启（网页端表现为“提示要重启，设备没重启”）。
     const httpd_uri_t restart = {
-        .uri = "/restart", .method = HTTP_GET,
+        .uri = "/restart", .method = HTTP_POST,
         .handler = [](httpd_req_t* req) -> esp_err_t {
-            ESP_LOGI(TAG, "GET /restart -> rebooting in 500 ms");
+            if (!RequireUiRequest(req)) return ESP_OK;
+            ESP_LOGI(TAG, "POST /restart -> rebooting in 500 ms");
             httpd_resp_set_type(req, "text/plain");
             httpd_resp_set_hdr(req, "Cache-Control", "no-store");
             httpd_resp_set_hdr(req, "Connection", "close");
