@@ -16,6 +16,7 @@
 
 #include "audio/audio_codec.h"
 #include "audio/radio_player.h"
+#include "audio/m3u8_player.h"
 #include "audio/bt_audio_manager.h"
 #include "display/oled_display.h"
 #include "wifi_setup.h"
@@ -444,6 +445,17 @@ extern "C" void app_main(void) {
     // 页面音量不对的根因）。
     volume = codec.output_volume();
     ESP_LOGI(TAG, "AudioCodec started, volume=%d, free heap: %u", volume, (unsigned)esp_get_free_heap_size());
+
+    // 【内存】在蓝牙栈启动前把 ~20.7KB 的 Helix AAC 解码器常驻下来。
+    // 蓝牙 A2DP 一旦连上会吃掉几十 KB 并把最大连续块压到 7~12KB，之后再开必失败，
+    // 表现为「连着蓝牙时网络电台完全没声音（Cannot open Helix AAC decoder）」。
+    // 纯蓝牙音箱模式（mode 2）不播电台，不占用这 20.7KB。
+    if (BtAudioSavedMode() != 2) {
+        M3u8Player::PrimeAacDecoder();
+        ESP_LOGI(TAG, "AAC decoder primed before BT start, free heap: %u, largest: %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    }
 
     // 蓝牙（配网页「蓝牙」页切换，保存在 NVS bt/mode）：
     //   mode 0 关闭并归还蓝牙预留内存；mode 1 网络电台→蓝牙耳机（正常模式运行）；
