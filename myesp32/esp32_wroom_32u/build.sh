@@ -298,7 +298,7 @@ if [[ ! -f "$BUILD_PROJECT/build/build.ninja" || ! -f "$BUILD_PROJECT/sdkconfig"
 fi
 
 # 编译（失败时把日志末尾打出来，方便定位）
-ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 20
+ensure_sdkconfig CONFIG_LWIP_MAX_SOCKETS 12
 # TCP 发送缓冲/接收窗口：老构建目录沿用 4096 会导致 57KB 首页传输卡死（页面转圈），
 # 与 sdkconfig.defaults 一起钉住参考工程的稳定值
 ensure_sdkconfig CONFIG_LWIP_TCP_WND_DEFAULT 16384
@@ -319,7 +319,10 @@ ensure_sdkconfig_unset CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE
 # 发射时把堆切碎（SBC malloc 1040 刷屏）。折中兼顾两者，老构建目录同样钉住。
 ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM 12
 ensure_sdkconfig CONFIG_ESP_WIFI_RX_BA_WIN 6
-ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 8
+# 发包缓冲 8->6：实测连蓝牙后 free heap 只剩 1.4KB、BT_OSI malloc 152B 都失败、
+# wifi 打印 "m f null" 丢包，说明收/发+httpd 槽位叠加超了。收发缓冲的收侧保持 12
+# （降了会撑满 AMPDU 窗），只砍发侧峰值。
+ensure_sdkconfig CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM 6
 # 蓝牙协议栈省内存（老构建目录沿用旧 sdkconfig 时也要钉住）
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN 1
 ensure_sdkconfig CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN 0

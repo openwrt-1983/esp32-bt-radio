@@ -856,9 +856,11 @@ void WifiConfigurationAp::EnsurePortal()
     }
     BuildAdvancedGroups();
     // 【xg35→本板】C3 时代 7 槽是因为堆只剩 4~6KB；本板堆 13~18 万，浏览器并行
-    // 6 路 + 轮询 7 槽经常打满触发 LRU 强关在途请求（页面动不动打不开的主因），
-    // 放宽到 9 槽；LWIP_MAX_SOCKETS 提到 20，电台 esp_http_client 仍有余量。
-    StartWebServer(9);
+    // 6 路 + 轮询 7 槽经常打满触发 LRU 强关在途请求（页面动不动打不开的主因）。
+    // 但实测：蓝牙 A2DP 连上后 free heap 会从 29KB 掉到 1.4KB，9 槽（每槽 564B 头
+    // 缓冲 + 1KB scratch）反而把最后一点余量吃光，导致 "Unable to allocate the
+    // scratch buffer" → 431 → 自探测判定不可达。改为 6 槽，配合 lru_purge 够浏览器用。
+    StartWebServer(6);
 }
 
 // 【xg8】停止配网 Web 服务（事件处理器保持注册，析构才注销）。
