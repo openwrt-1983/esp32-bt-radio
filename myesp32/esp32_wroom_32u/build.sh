@@ -148,6 +148,9 @@ ensure_sdkconfig_unset() {
 #    components/bt/host/bluedroid/btc/profile/std/a2dp/btc_a2dp_sink.c
 #    components/bt/host/bluedroid/btc/profile/std/a2dp/btc_a2dp_sink_ext_coedc.c
 #                          （sink 已关，保留仅作记录）
+#    components/bt/host/bluedroid/bta/av/bta_av_api.c
+#                          BTA_GetDelayValue() 补上 BTA_AV_SINK_INCLUDED 守卫
+#                          （官方此处漏了守卫，sink 一关就报未声明的事件枚举）
 # ============================================================================
 apply_idf_overlay() {
     local ov="$SCRIPT_DIR/overlay"
