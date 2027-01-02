@@ -43,6 +43,17 @@ if ! command -v idf.py &>/dev/null; then
     exit 1
 fi
 
+# 网页资源必须先同步压缩：httpd 只在浏览器带 Accept-Encoding: gzip 时才发 .gz，
+# 而浏览器都带。若 .gz 是旧的，改了 .html 在页面上永远看不到新内容（踩过这个坑）。
+ASSETS_DIR="$SCRIPT_DIR/components/wifi_config/assets"
+if [[ -d "$ASSETS_DIR" ]]; then
+    for f in "$ASSETS_DIR"/*.html "$ASSETS_DIR"/*.js; do
+        [[ -f "$f" ]] || continue
+        gzip -9 -n -c "$f" > "$f.gz"
+    done
+    echo "[INFO] 网页资源已重新压缩 (.gz)"
+fi
+
 DIST_DIRS=("/mnt/sdb1/esp32/666" "/mnt/sdc1/xz/esp32-bt-radio")
 DEVICE_NAME="esp32-bt-radio"
 FW_NAME="${DEVICE_NAME}-app-0x10000.bin"
