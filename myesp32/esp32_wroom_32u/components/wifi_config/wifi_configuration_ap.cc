@@ -1791,11 +1791,18 @@ setInterval(pull, 1500);
             // 【xg14】空闲量必须只算内部 RAM：esp_get_free_heap_size() 走 MALLOC_CAP_DEFAULT，
             // 有 PSRAM 时把 1MB 多外部空闲一起算进来（593KB > 内部堆总量），导致
             // heap_total - heap_free 为负 → 页面显示“已用 0 KiB / 空闲 593 KiB”。
-            size_t heap_total = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
-            size_t heap_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+            // 内部 RAM 总量取硬件值：ESP32 内部数据 RAM 为 0x3FFA_E000~0x4000_0000 = 328 KiB。
+            // 只报 heap_caps_get_total_size() 会漏掉静态段(.data/.bss)、ROM 保留和蓝牙预留，
+            // 数字看着"总量还没用完就说没内存"，容易误判。这里改成：
+            //   总计 = 328 KiB（硬件固定）
+            //   已用 = 总计 - 动态空闲 → 静态段 / ROM 保留 / 蓝牙预留 / 运行中分配 全算在内
+            const size_t heap_ram_total = 328 * 1024;
+            // 空闲/最大连续/历史最低只统计 DRAM（MALLOC_CAP_8BIT 排除 IRAM 的 32bit 堆），
+            // 才能和上面的 328 KiB 口径一致。
+            size_t heap_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             size_t heap_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            size_t heap_min = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
-            uint32_t heap_used = (heap_total > heap_free) ? (uint32_t)((heap_total - heap_free) / 1024) : 0;
+            size_t heap_min = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            uint32_t heap_used = (heap_ram_total > heap_free) ? (uint32_t)((heap_ram_total - heap_free) / 1024) : 0;
             // PSRAM 自动检测：只有真正存在外部堆（SPIRAM）时前端才显示这一行
             bool has_psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
             uint32_t psram_used = 0, psram_free = 0;
@@ -1864,7 +1871,7 @@ setInterval(pull, 1500);
                 playing, battery,
                 ssid_esc, rssi,
                 (unsigned long)heap_used, (unsigned long)(heap_free / 1024),
-                (unsigned long)(heap_total / 1024),
+                (unsigned long)(heap_ram_total / 1024),
                 (unsigned long)(heap_largest / 1024), (unsigned long)(heap_min / 1024),
                 has_psram ? "true" : "false",
                 (unsigned long)psram_used, (unsigned long)psram_free,

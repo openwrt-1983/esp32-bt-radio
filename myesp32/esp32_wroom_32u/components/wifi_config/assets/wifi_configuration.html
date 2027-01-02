@@ -1585,7 +1585,7 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 <div><span data-lang="debug_live_led">当前 LED 亮度</span><strong id="dl-led">—</strong></div>
 <div><span data-lang="debug_live_flip">屏幕反转</span><strong id="dl-flip">—</strong></div>
 <div><span data-lang="debug_live_screen_off">当前息屏时间</span><strong id="dl-screen-off">—</strong></div>
-<div><span data-lang="ft_heap">内部动态堆（不含静态/蓝牙预留）</span><strong id="dl-heap">—</strong></div>
+<div><span data-lang="ft_heap">内部 RAM（含静态/蓝牙占用）</span><strong id="dl-heap">—</strong></div>
 <div id="dl-psram-row" style="display:none"><span data-lang="ft_psram">PSRAM</span><strong id="dl-psram">—</strong></div>
 <div><span data-lang="ft_cpu">CPU</span><strong id="dl-cpu">—</strong></div>
 <div><span data-lang="debug_live_temp">CPU 温度</span><strong id="dl-temp">—</strong></div>
@@ -1601,7 +1601,7 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 </div>
 </div>
 <footer class="portal-footer">
-<div><span data-lang="ft_heap">内部动态堆（不含静态/蓝牙预留）</span>：<strong id="ft-heap">—</strong></div>
+<div><span data-lang="ft_heap">内部 RAM（含静态/蓝牙占用）</span>：<strong id="ft-heap">—</strong></div>
 <div id="ft-psram-row" style="display:none"><span data-lang="ft_psram">PSRAM</span>：<strong id="ft-psram">—</strong></div>
 <div><span data-lang="ft_cpu">CPU</span>：<strong id="ft-cpu">—</strong></div>
 <div><span data-lang="ft_net">网络</span>：<strong id="ft-net">—</strong></div>
@@ -1920,7 +1920,7 @@ radio_dir_unreachable: 'Global directory (overseas) unreachable; use Qingting FM
 my_stations: 'My Stations',
 add_station: 'Add to my stations',
 radio_empty: 'No stations yet, search above and add',
-ft_heap: 'Internal dynamic heap (excl. static/BT reserve)',
+ft_heap: 'Internal RAM (incl. static/BT)',
 ft_psram: 'PSRAM',
 ft_cpu: 'CPU',
 ft_net: 'Network',
@@ -2791,7 +2791,7 @@ radio_dir_unreachable: '全球电台目录（境外）当前不可达，请使�
 my_stations: '我的电台',
 add_station: '添加到我的电台',
 radio_empty: '还没有电台，先在上方搜索并添加',
-ft_heap: '内部动态堆（不含静态/蓝牙预留）',
+ft_heap: '内部 RAM（含静态/蓝牙占用）',
 ft_cpu: 'CPU',
 ft_net: '网络',
 advanced_tab: '高级',
@@ -3782,7 +3782,7 @@ if (el) el.textContent = screenOff.value + ' ' + (lang.debug_min_unit || 'min');
 }
 if (status) {
 const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
-set('dl-heap', '已用 ' + (status.heap_used ?? '—') + ' / 空闲 ' + (status.heap_free ?? '—') + ' / 总计 ' + (status.heap_total ?? '—') + ' KiB · 最大连续 ' + (status.heap_largest ?? '—') + ' KiB · 历史最低 ' + (status.heap_min ?? '—') + ' KiB');
+{ const h = document.getElementById('dl-heap'); if (h) h.innerHTML = '总计 ' + (status.heap_total ?? '—') + ' KiB / 已用 ' + (status.heap_used ?? '—') + ' / 空闲 ' + (status.heap_free ?? '—') + ' KiB<br>最大连续 ' + (status.heap_largest ?? '—') + ' KiB · 历史最低 ' + (status.heap_min ?? '—') + ' KiB'; }
 set('dl-psram', '已用 ' + (status.psram_used ?? '—') + ' KiB / 空闲 ' + (status.psram_free ?? '—') + ' KiB');
 const psramRow = document.getElementById('dl-psram-row');
 if (psramRow) psramRow.style.display = status.has_psram === true ? '' : 'none';
@@ -5425,7 +5425,7 @@ if (el) el.textContent = text;
 setText('st-battery', data.battery ? data.battery : translate('st_battery_none'));
 setText('st-playing', deviceStateText(data.playing));
 const footer = {
-'ft-heap': '已用 ' + (data.heap_used ?? '—') + ' / 空闲 ' + (data.heap_free ?? '—') + ' / 总计 ' + (data.heap_total ?? '—') + ' KiB · 最大连续 ' + (data.heap_largest ?? '—') + ' KiB · 历史最低 ' + (data.heap_min ?? '—') + ' KiB',
+'ft-heap': '总计 ' + (data.heap_total ?? '—') + ' KiB / 已用 ' + (data.heap_used ?? '—') + ' / 空闲 ' + (data.heap_free ?? '—') + ' KiB<br>最大连续 ' + (data.heap_largest ?? '—') + ' KiB · 历史最低 ' + (data.heap_min ?? '—') + ' KiB',
 'ft-psram': '已用 ' + (data.psram_used ?? '—') + ' KiB / 空闲 ' + (data.psram_free ?? '—') + ' KiB',
         'ft-cpu': '频率 ' + (data.cpu_mhz ?? '—') + ' MHz / 已用 ' + (data.cpu_used ?? '—') + ' % / 空闲 ' + (data.cpu_free ?? '—') + ' %',
         'ft-net': '当前 ' + (data.ssid || translate('st_not_connected')) + ' / 上传 ' + fmtSpeed(data.up_speed) + ' / 下载 ' + fmtSpeed(data.down_speed)
@@ -5433,7 +5433,7 @@ const footer = {
 for (const [id, value] of Object.entries(footer)) {
 const el = document.getElementById(id);
 if (el) {
-el.textContent = value;
+if (id === 'ft-heap') { el.innerHTML = value; } else { el.textContent = value; }
 }
 }
 const psramRow = document.getElementById('ft-psram-row') || document.getElementById('ft-psram').closest('div');
