@@ -1017,11 +1017,18 @@ static bool HttpProbeOnce() {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
         // 探测轻量接口 /heap（几字节），避免每 10s 拉整份 57KB 首页与真实浏览器抢单任务 httpd
-        const char* req = "GET /heap HTTP/1.0\r\n\r\n";
+        const char* req = "GET /heap HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
         if (send(fd, req, strlen(req), 0) > 0) {
-            char rsp[64] = {};
+            char rsp[128] = {};
             int n = recv(fd, rsp, sizeof(rsp) - 1, 0);
             ok = (n > 0) && (strncmp(rsp, "HTTP", 4) == 0);
+            // 把剩余响应读干净再关：只读一小段就 close()，服务端还有数据没发完，
+            // 下一次 send 会得到 ECONNRESET(104)，日志里每 10 秒刷一条
+            // "httpd_sock_err: error in send : 104" + "uri handler execution failed"。
+            char drain[64];
+            for (int i = 0; i < 32; ++i) {
+                if (recv(fd, drain, sizeof(drain), 0) <= 0) break;
+            }
         }
     }
     close(fd);
@@ -1111,6 +1118,17 @@ void WifiConfigurationAp::StartWebServer(uint8_t max_open_sockets)
         server_ = nullptr;
         return;
     }
+
+    // 【降噪】未注册方法的请求（典型是浏览器/扫描器发来的 HTTP/2 明文探测 "PRI * HTTP/2.0"，
+    // 解析器报 parse_block incomplete 后回 501）默认会带一段 501 正文：对端早在等 h2 帧，
+    // 收到 HTTP/1.x 立刻 RST，服务端随后在 setsockopt/send 上各报一条错，每 10 秒刷一次日志。
+    // 这里直接静默收尾并关连接，既不再打 501，也不再触发 send:104 的噪声。
+    httpd_register_err_handler(server_, HTTPD_501_METHOD_NOT_IMPLEMENTED,
+                               [](httpd_req_t* req) -> esp_err_t {
+                                   httpd_resp_set_status(req, "400 Bad Request");
+                                   httpd_resp_set_hdr(req, "Connection", "close");
+                                   return httpd_resp_send(req, nullptr, 0);
+                               });
 
     // Register the index.html file
     httpd_uri_t index_html = {

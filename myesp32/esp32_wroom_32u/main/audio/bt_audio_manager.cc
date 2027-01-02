@@ -144,9 +144,11 @@ static inline int16_t GainClip(float x) {
 
 // ---------------------------------------------------------------- 常量
 constexpr int kSinkRingSize = 4096;    // 8192 B，48 kHz 立体声约 43 ms（int16 计数）
-constexpr int kSrcRingSize = 8192;     // 16384 B，48 kHz 单声道约 170 ms（只按 mode1 分配）
-constexpr int kSrcRingSizeMid = 4096;  // 分配失败回退：约 85 ms
-constexpr int kSrcRingSizeMin = 2048;  // 再失败回退：约 43 ms
+// 蓝牙发射环形缓冲：85 ms 已足够吸收网络/A2DP 的抖动，再大只会挤占本来就紧张的
+// 内部堆连续块（实测 8192 样本=16KB 时，Helix AAC 解码器要的 20.7KB 连续块直接拿不到）。
+constexpr int kSrcRingSize = 4096;     // 8192 B，48 kHz 单声道约 85 ms（只按 mode1 分配）
+constexpr int kSrcRingSizeMid = 2048;  // 分配失败回退：约 43 ms
+constexpr int kSrcRingSizeMin = 1024;  // 再失败回退：约 21 ms
 constexpr int kSinkChunk = 240;        // 每次写 I2S 的帧数（240 帧 = 5 ms @48k，480 个 int16）
 constexpr int kMaxDevices = 24;
 constexpr int kMaxNameLen = 48;
@@ -1911,7 +1913,7 @@ void BtAudioStart() {
     // 按角色只分配实际用到的音频环形缓冲：发射(mode1)只要 src 环，音箱(mode2)只要 sink 环。
     // 以前两个 8KB 环无条件同时 malloc，白占 8~12KB 内部堆，给电台播放（无 PSRAM）添堵。
     if (saved == 1) {
-        // 优先 170 ms，内部堆紧张时逐级回退到 85 ms / 43 ms，保证蓝牙发射至少能起来。
+        // 优先 85 ms，内部堆紧张时逐级回退到 43 ms / 21 ms，保证蓝牙发射至少能起来。
         int cap = kSrcRingSize;
         s_src_ring = static_cast<int16_t*>(malloc(cap * sizeof(int16_t)));
         if (!s_src_ring) {
