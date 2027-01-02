@@ -115,6 +115,10 @@ private:
 
     void NotifyEvent(WifiEvent event, const std::string& data = "");
 
+    // 【自愈】STA 健康检查：已关联但长时间拿不到 IP 时主动断开重连（重跑 DHCP），
+    // 并在有 IP 但 httpd 未起来时补启动。常驻任务，StartStation() 首次调用时创建。
+    static void StaHealthTask(void* arg);
+
     WifiManagerConfig config_;
     std::unique_ptr<WifiStation> station_;
     std::unique_ptr<WifiConfigurationAp> config_ap_;

@@ -6,6 +6,7 @@
 #include "wifi_station.h"
 #include "wifi_configuration_ap.h"
 
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_wifi.h>
 #include <esp_netif.h>
@@ -110,6 +111,62 @@ bool WifiManager::IsInitialized() const {
 
 // ==================== Station Mode ====================
 
+// STA 是否已从 DHCP 拿到 IP（与 WifiStation::IsConnected 不同：后者只反映 GOT_IP 事件）
+static bool StaHasIp()
+{
+    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (netif == nullptr) return false;
+    esp_netif_ip_info_t ip_info = {};
+    if (esp_netif_get_ip_info(netif, &ip_info) != ESP_OK) return false;
+    return ip_info.ip.addr != 0;
+}
+
+// 【自愈】解决「路由器显示板子已连接，但网页打不开，重启板子才好」：
+// 「关联成功但 DHCP 没拿到 IP」不会产生 WIFI_EVENT_STA_DISCONNECTED，wifi_station 的
+// 自动重连因此不会触发；而 httpd 只在 IP_EVENT_STA_GOT_IP 之后才启动，于是没有 IP 就
+// 永远没有 httpd，也没有任何逻辑去重试 DHCP。本任务每 10 秒检查一次：
+//   1) 已关联 + 连续 30 秒无 IP → 主动断开，交给 wifi_station 的 STA_DISCONNECTED
+//      分支重连（重连会重新跑一遍 DHCP）；
+//   2) 有 IP 但 httpd 没起来（httpd_start 曾因低堆失败）→ 直接补一次 EnsurePortal()。
+// 配网 AP 模式下的 STA 只用于验证 SSID/密码，不做恢复，避免打断配置流程。
+void WifiManager::StaHealthTask(void* arg) {
+    auto* self = static_cast<WifiManager*>(arg);
+    int no_ip_rounds = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(10000));
+        if (!self->station_active_ || self->config_mode_active_) {
+            no_ip_rounds = 0;
+            continue;
+        }
+        if (StaHasIp()) {
+            no_ip_rounds = 0;
+            if (self->config_ap_ && !self->config_ap_->IsPortalRunning() &&
+                !self->portal_rebind_pending_.load()) {
+                ESP_LOGW(TAG, "STA has IP but portal is not running, starting it");
+                self->config_ap_->EnsurePortal();
+                if (!self->config_ap_->IsPortalRunning()) {
+                    ESP_LOGW(TAG, "Portal start failed again (free=%u largest=%u)",
+                             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+                }
+            }
+            continue;
+        }
+        // 没有 IP：只有「确实已关联」才说明是 DHCP 出问题；未关联交给 wifi_station 自己重连
+        wifi_ap_record_t ap_info = {};
+        if (esp_wifi_sta_get_ap_info(&ap_info) != ESP_OK) {
+            no_ip_rounds = 0;
+            continue;
+        }
+        if (++no_ip_rounds >= 3) {
+            ESP_LOGW(TAG, "Associated but no IP for ~30s (ssid=%s), forcing reconnect to redo DHCP",
+                     reinterpret_cast<const char*>(ap_info.ssid));
+            esp_wifi_disconnect();
+            no_ip_rounds = 0;
+        }
+    }
+}
+
 void WifiManager::StartStation() {
     std::unique_lock<std::mutex> lock(mutex_);
 
@@ -195,6 +252,17 @@ void WifiManager::StartStation() {
     // EnsurePortal()，监听 socket 建在 netif/IP 就绪之后，也没有拆建空窗。
     // 另外在持 mutex_ 时调 EnsurePortal()→RegisterEventHandlers() 会与 sys_evt
     // 事件循环锁互等死锁，放到独立任务里一并规避。
+
+    // 【自愈】常驻健康检查任务（全生命周期只创建一次）：无 IP 时重连重跑 DHCP，
+    // 有 IP 但 httpd 没起来时补启动。见 StaHealthTask() 注释。
+    static bool health_task_started = false;
+    if (!health_task_started) {
+        if (xTaskCreate(&WifiManager::StaHealthTask, "wifi_health", 4096, this, 2, nullptr) == pdPASS) {
+            health_task_started = true;
+        } else {
+            ESP_LOGE(TAG, "Failed to create wifi_health task, no-IP self-heal disabled");
+        }
+    }
 }
 
 void WifiManager::StopStation() {
