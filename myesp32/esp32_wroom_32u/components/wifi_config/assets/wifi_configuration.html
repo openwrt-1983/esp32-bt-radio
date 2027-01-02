@@ -1480,11 +1480,10 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 <h3 data-lang="bt_title">蓝牙音频</h3>
 <div class="mode-switch">
 <h4 data-lang="bt_mode_title">蓝牙角色</h4>
-<p class="config-note" data-lang="bt_mode_note">板载经典蓝牙（BR/EDR）支持两种音频角色。切换模式会保存并重启设备（约数秒），重启后生效；默认关闭，不占用蓝牙内存与功耗。</p>
+<p class="config-note" data-lang="bt_mode_note">板载经典蓝牙（BR/EDR）只做发射端：把网络电台的声音转发到蓝牙耳机/音箱。切换模式会保存并重启设备（约数秒），重启后生效；默认关闭，不占用蓝牙内存与功耗。</p>
 <div class="mode-options" role="radiogroup">
 <label class="mode-option"><input type="radio" name="bt-mode" id="bt-mode-off" value="0" checked onchange="setBtMode(0)"><span data-lang="bt_mode_off">关闭蓝牙</span></label>
 <label class="mode-option"><input type="radio" name="bt-mode" id="bt-mode-source" value="1" onchange="setBtMode(1)"><span data-lang="bt_mode_source">蓝牙发射（网络电台→蓝牙耳机/音箱）</span></label>
-<label class="mode-option"><input type="radio" name="bt-mode" id="bt-mode-sink" value="2" onchange="setBtMode(2)"><span data-lang="bt_mode_sink">蓝牙音箱（手机/电脑连本机）</span></label>
 </div>
 <p id="bt-mode-state" class="bt-status-msg">—</p>
 </div>
@@ -1514,10 +1513,6 @@ if (new URLSearchParams(location.search).get('app') === '1') document.body.class
 <input type="range" id="bt-gain" min="25" max="400" step="5" value="100">
 <span id="bt-gain-num">1.00×</span>
 </div>
-</div>
-<div class="section" id="bt-sink-section" style="display:none">
-<h4 data-lang="bt_sink_title">作为蓝牙音箱使用</h4>
-<p class="config-note" data-lang="bt_sink_note">在手机或电脑的蓝牙设置里搜索并连接上面的「本机蓝牙名」，连接成功后本机喇叭会播放对方的声音（支持 AVRCP 播放控制）。搜索本机名请用手机/电脑端，本页面不提供搜索。</p>
 </div>
 <div class="section" id="bt-bonded-section">
 <h4 data-lang="bt_bonded_title">已配对设备</h4>
@@ -3244,7 +3239,6 @@ return btFetchJson(url, opts);
 }
 function btRoleLabel(mode) {
 if (mode === 1) return translate('bt_role_source');
-if (mode === 2) return translate('bt_role_sink');
 return translate('bt_role_off');
 }
 function showBtActionError(res) {
@@ -3313,8 +3307,6 @@ gainSlider.value = st.tx_gain;
 const gn = document.getElementById('bt-gain-num');
 if (gn) gn.textContent = (st.tx_gain / 100).toFixed(2) + '×';
 }
-const sinkSection = document.getElementById('bt-sink-section');
-if (sinkSection) sinkSection.style.display = (mode === 2) ? '' : 'none';
 const scanBtn = document.getElementById('bt-scan-btn');
 if (scanBtn) scanBtn.textContent = btScanning ? translate('bt_scan_stop') : translate('bt_scan_start');
 const discBtn = document.getElementById('bt-disconnect-btn');
@@ -4243,7 +4235,7 @@ const p = splitConfigPair(l);
 if (!p) continue;
 if (p[0] === 'mode') {
 const v = parseInt(p[1], 10);
-if (v >= 0 && v <= 2) btMode = v;
+if (v >= 0 && v <= 1) btMode = v;
 } else if (p[0] === 'gain') {
 const v = parseInt(p[1], 10);
 if (v >= 25 && v <= 400) btGain = v;

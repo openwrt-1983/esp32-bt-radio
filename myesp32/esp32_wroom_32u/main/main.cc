@@ -449,21 +449,14 @@ extern "C" void app_main(void) {
     // 【内存】在蓝牙栈启动前把 ~20.7KB 的 Helix AAC 解码器常驻下来。
     // 蓝牙 A2DP 一旦连上会吃掉几十 KB 并把最大连续块压到 7~12KB，之后再开必失败，
     // 表现为「连着蓝牙时网络电台完全没声音（Cannot open Helix AAC decoder）」。
-    // 纯蓝牙音箱模式（mode 2）不播电台，不占用这 20.7KB。
-    if (BtAudioSavedMode() != 2) {
-        M3u8Player::PrimeAacDecoder();
-        ESP_LOGI(TAG, "AAC decoder primed before BT start, free heap: %u, largest: %u",
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    }
+    M3u8Player::PrimeAacDecoder();
+    ESP_LOGI(TAG, "AAC decoder primed before BT start, free heap: %u, largest: %u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 
     // 蓝牙（配网页「蓝牙」页切换，保存在 NVS bt/mode）：
-    //   mode 0 关闭并归还蓝牙预留内存；mode 1 网络电台→蓝牙耳机（正常模式运行）；
-    //   mode 2 纯蓝牙音箱（不连 Wi-Fi、不播电台，长按 BOOT 3s 退出，不返回）。
+    //   mode 0 关闭并归还蓝牙预留内存；mode 1 网络电台→蓝牙耳机。
     BtAudioStart();
-    if (BtAudioSavedMode() == 2) {
-        BtAudioRunStandalone();   // never returns
-    }
 
     // 网页电台库默认值 + Web 控制回调
     seed_radio_json_if_missing();

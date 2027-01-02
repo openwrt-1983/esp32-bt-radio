@@ -79,6 +79,7 @@ mkdir -p "$SRC_ROOT/.build"
 info "同步板型目录 → .build/project/ ..."
 rsync -a --delete \
     --exclude='.build' --exclude='out' --exclude='build' \
+    --exclude='overlay' \
     --exclude='managed_components' --exclude='sdkconfig' --exclude='dependencies.lock' \
     "$SCRIPT_DIR/" "$BUILD_PROJECT/"
 
@@ -125,163 +126,48 @@ ensure_sdkconfig_unset() {
     fi
 }
 
-# 补丁 Bluedroid A2DP Source 发送队列深度：IDF 写死 27 包 × 4112B ≈ 111KB 峰值内部堆，
-# 经典 ESP32 上蓝牙发射 + WiFi 拉流并存必然把堆吃穿（free 掉到 <1KB、SBC malloc 4112 刷屏）。
-# 钉到 6 包 ≈ 24KB（约 540ms 缓冲，听感无差异）。幂等：已补丁则跳过。
-# 注意：env/esp-idf 是共享便携环境，但经典蓝牙 A2DP Source 只有本工程编译，不影响其他工程。
-patch_btc_source_queue() {
-    local rel="components/bt/host/bluedroid/btc/profile/std/a2dp"
-    for f in "$IDF_PATH/$rel/btc_a2dp_source.c" "$IDF_PATH/$rel/btc_a2dp_source_ext_codec.c"; do
-        [[ -f "$f" ]] || { warn "未找到 $f，跳过 TX 队列补丁"; continue; }
-        if grep -q "MAX_OUTPUT_A2DP_SRC_FRAME_QUEUE_SZ[[:space:]]*(27)" "$f"; then
-            sed -i 's/\(#define MAX_OUTPUT_A2DP_SRC_FRAME_QUEUE_SZ[[:space:]]*\)(27)/\1(6)/' "$f"
-            info "补丁: $(basename "$f") A2DP TX 队列 27 -> 6（省约 86KB 峰值堆）"
-        fi
-        # 每帧 SBC 缓冲 osi_malloc(4112)（后降 1040）在电台拉流 + 蓝牙发射并存时，
-        # 蓝牙协议栈常驻吃掉约 100KB，剩余 ~10KB 堆被电台大分配切碎，largest_block
-        # 周期掉到 608~1024 < 1040，导致 prep_sbc_2_send no buffer 刷屏（见日志）。
-        # 降到 (512+16)=528：MTU 上限 = 528 - SBC_OFFSET(24) - BT_HDR(8) = 496，仍 > 典型
-        # SBC 帧(200~330B)，每包 1~2 帧（A2DP 标准就是 20ms 一帧），且 528 < 日志最低
-        # largest_block=608，能穿过碎片窗口；6 包峰值仅 3KB。幂等：从 4096+16 或
-        # 1024+16 统一打到 512+16。
-        if grep -qE "BTC_MEDIA_AA_BUF_SIZE[[:space:]]*\((4096|1024)\+16\)" "$f"; then
-            sed -i -E 's/(#define BTC_MEDIA_AA_BUF_SIZE[[:space:]]*)\((4096|1024)\+16\)/\1(512+16)/' "$f"
-            info "补丁: $(basename "$f") BTC_MEDIA_AA_BUF_SIZE -> 512（穿碎片窗口，治 SBC malloc 1040 失败）"
-        fi
-    done
-}
-patch_btc_source_queue
-
-# 补丁 Bluedroid A2DP Sink 接收队列深度：IDF 写死 25 帧（~500ms 抖动缓冲），
-# 收模式（蓝牙音箱）下 RxSbcQ 每帧按 MTU 占 BT_HDR+SBC 堆，25 帧峰值占十几 KB。
-# 用户只用收/发两个功能、单设备，10 帧（~200ms）足够抗链路抖动，省一半峰值堆。
-# 幂等：已补丁则跳过。
-patch_btc_sink_queue() {
-    local rel="components/bt/host/bluedroid/btc/profile/std/a2dp"
-    for f in "$IDF_PATH/$rel/btc_a2dp_sink.c" "$IDF_PATH/$rel/btc_a2dp_sink_ext_coedc.c"; do
-        [[ -f "$f" ]] || { warn "未找到 $f，跳过 RX 队列补丁"; continue; }
-        if grep -q "MAX_OUTPUT_A2DP_SNK_FRAME_QUEUE_SZ[[:space:]]*(25)" "$f"; then
-            sed -i 's/\(#define MAX_OUTPUT_A2DP_SNK_FRAME_QUEUE_SZ[[:space:]]*\)(25)/\1(10)/' "$f"
-            info "补丁: $(basename "$f") A2DP RX 队列 25 -> 10（省约一半收侧峰值堆）"
-        fi
-    done
-}
-patch_btc_sink_queue
-
-# 真正的内部堆优化：A2DP Source SBC 帧静态池。
-# 之前不断缩小 BTC_MEDIA_AA_BUF_SIZE(4112->1040->528) 只是「躲碎片」：
-# btc_media_aa_prep_sbc_2_send 每 20ms osi_malloc(528)/osi_free 一次，与电台拉流/
-# 网页/解码器的变长分配交错，在无 PSRAM 的 ESP32 上把 TLSF 堆切成碎片，
-# largest_block 掉破 528 就报 "no buffer TxCnt 1" 卡顿。
-# 这里在蓝牙分配收敛点 allocator.c 给 528B 建 BSS 静态池（12 槽 > TX 队列 6 +
-# 在途 2）：蓝牙发射路径零动态堆分配、零碎片、不依赖堆碎片窗口。
-# 槽大小必须与 btc_a2dp_source.c 的 BTC_MEDIA_AA_BUF_SIZE(512+16=528) 一致。
-# 幂等：检测到 OSI_A2DP_SBC_POOL_BLK 即跳过。
-patch_bt_osi_sbc_pool() {
-    local rel="components/bt/common/osi/allocator.c"
-    local f="$IDF_PATH/$rel"
-    [[ -f "$f" ]] || { warn "未找到 $f，跳过 SBC 静态池补丁"; return; }
-    if grep -q "OSI_A2DP_SBC_POOL_BLK" "$f"; then
+# ============================================================================
+#  板级 IDF 源码覆盖（overlay）
+#  overlay/esp-idf/ 下按 IDF 相对路径存放「官方源码的修改版」（整文件）。
+#  编译前自动覆盖到 $IDF_PATH：想改 IDF 的哪个文件，就把官方原件复制到这个
+#  目录对应路径下随便改，编译脚本每次都会把它同步过去，官方树永远以板级为准。
+#  首次覆盖前把官方原件备份为 *.boardorig（只备份一次），随时可回看/回滚；
+#  升级 IDF 或换机器重建环境后，overlay 依然自动生效，补丁不会丢。
+#  当前覆盖内容：
+#    bt_target.h           sink 关闭（A2DP 只留发射端，省 ~15.7KB 静态 RAM）
+#                          + BT_DEFAULT_BUFFER_SIZE 4112→1040、SDP 4096→1024
+#    allocator.c           A2DP 发射 SBC 帧 528B 静态池（发射路径零堆分配/零碎片）
+#    btc_a2dp_source.c     TX 队列 27→6 包、每帧缓冲 4112→528（削峰值堆）
+#    btc_a2dp_source_ext_codec.c  同上队列宏
+#    btc_a2dp_sink.c / btc_a2dp_sink_ext_coedc.c  （sink 已关，保留仅作记录）
+# ============================================================================
+apply_idf_overlay() {
+    local ov="$SCRIPT_DIR/overlay/esp-idf"
+    if [[ ! -d "$ov" ]]; then
+        warn "无 overlay/esp-idf 目录，跳过 IDF 源码覆盖"
         return 0
     fi
-    python3 - "$f" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
+    local rel src dst n=0
+    while IFS= read -r -d '' src; do
+        rel="${src#"$ov"/}"
+        dst="$IDF_PATH/$rel"
+        if [[ -f "$dst" ]] && cmp -s "$src" "$dst"; then
+            continue
+        fi
+        mkdir -p "$(dirname "$dst")"
+        if [[ -f "$dst" && ! -f "$dst.boardorig" ]]; then
+            cp "$dst" "$dst.boardorig"
+        fi
+        cp "$src" "$dst"
+        info "overlay: $rel"
+        n=$((n + 1))
+    done < <(find "$ov" -type f -print0)
 
-pool = r'''
-/* === A2DP Source SBC 帧静态池（esp32-bt-radio 内部堆优化） ===
- * 蓝牙发射每 20ms osi_malloc(528)/osi_free，与电台拉流/网页/解码器变长分配
- * 交错把无 PSRAM 的 TLSF 堆切碎，导致 largest_block 掉破 528 报 no buffer。
- * 把该固定尺寸收敛到静态池：发射路径零动态堆分配、零碎片、零 malloc 失败。
- * 12 槽 > TX 队列 6 + bta_av/avdt 在途 2，留足余量；池空时回退动态堆。
- * 大小须与 BTC_MEDIA_AA_BUF_SIZE(512+16=528) 一致。
- */
-#include <stdint.h>
-#define OSI_A2DP_SBC_POOL_BLK  528
-#define OSI_A2DP_SBC_POOL_N    12
-static uint8_t s_a2dp_sbc_pool[OSI_A2DP_SBC_POOL_N][OSI_A2DP_SBC_POOL_BLK]
-    __attribute__((aligned(8)));
-static uint32_t s_a2dp_sbc_pool_mask;
-
-static void *osi_a2dp_sbc_pool_alloc(void)
-{
-    for (int i = 0; i < OSI_A2DP_SBC_POOL_N; ++i) {
-        if (!(s_a2dp_sbc_pool_mask & (1u << i))) {
-            s_a2dp_sbc_pool_mask |= (1u << i);
-            return s_a2dp_sbc_pool[i];
-        }
-    }
-    return NULL;
-}
-
-static void osi_a2dp_sbc_pool_free(void *p)
-{
-    uintptr_t addr = (uintptr_t)p;
-    uintptr_t base = (uintptr_t)s_a2dp_sbc_pool;
-    if (addr >= base && addr < base + sizeof(s_a2dp_sbc_pool)) {
-        int idx = (int)((addr - base) / OSI_A2DP_SBC_POOL_BLK);
-        s_a2dp_sbc_pool_mask &= ~(1u << idx);
-    }
-}
-/* === end A2DP SBC pool === */
-'''
-
-a1 = 'extern void vPortFree(void *pv);\n'
-assert a1 in s, 'anchor1 missing'
-s = s.replace(a1, a1 + pool, 1)
-
-a2 = 'void *osi_malloc_func(size_t size)\n{\n    void *p = osi_malloc_base(size);'
-r2 = '''void *osi_malloc_func(size_t size)
-{
-    if (size == OSI_A2DP_SBC_POOL_BLK) {
-        void *pooled = osi_a2dp_sbc_pool_alloc();
-        if (pooled) return pooled;
-    }
-    void *p = osi_malloc_base(size);'''
-assert a2 in s, 'anchor2 missing'
-s = s.replace(a2, r2, 1)
-
-a3 = 'void osi_free_func(void *ptr)\n{\n'
-r3 = '''void osi_free_func(void *ptr)
-{
-    if ((uintptr_t)ptr >= (uintptr_t)s_a2dp_sbc_pool &&
-        (uintptr_t)ptr <  (uintptr_t)s_a2dp_sbc_pool + sizeof(s_a2dp_sbc_pool)) {
-        osi_a2dp_sbc_pool_free(ptr);
-        return;
-    }
-'''
-assert a3 in s, 'anchor3 missing'
-s = s.replace(a3, r3, 1)
-
-open(p, 'w', encoding='utf-8').write(s)
-PY
-    info "补丁: $(basename "$f") A2DP SBC 帧静态池 528B×12（蓝牙发射零堆分配、零碎片）"
-}
-patch_bt_osi_sbc_pool
-
-# 致命根因：蓝牙耳机一连上，Bluedroid 一次性分配多个 BT_DEFAULT_BUFFER_SIZE(4096+16)=4112B
-# 与 SDP_MAX_LIST_BYTE_COUNT=4096B 的协议缓冲（AVDT/AVRC/AVCT/SDP/L2CAP 全共用这两个宏），
-# 在无 PSRAM 的 ESP32 上「蓝牙发射常驻 + 网页 httpd + 电台 PCM 8KB」把 largest 压到 <2KB 后，
-# 4112/4096 全部 malloc failed → 蓝牙协议栈瘫掉 + wifi:m f null 刷屏 + httpd 全崩
-# （见日志 free 从 23280 一路崩到 140、SDP - no gki buf to save rsp）。
-# 本工程只用 A2DP 收/发 + AVRCP 基本播放控制：A2DP 媒体包走独立的 BTC_MEDIA_AA_BUF_SIZE(528B)，
-# L2CAP 信令 MTU 672，AVRCP/SDP 协议消息均 <1KB，故把这两个缓冲降到 1040/1024：
-# L2CAP_MAX_RX_PAYLOAD = 1040 - L2CAP_PKT_OVERHEAD(4) - HCI_ACL_PREAMBLE(5) - BT_HDR(8) = 1023 >= 672，
-# 连接态省约 12KB 且单个 1KB 缓冲能穿过碎片窗口。幂等：已补丁则跳过。
-patch_bt_buffer_sizes() {
-    local f="$IDF_PATH/components/bt/host/bluedroid/common/include/common/bt_target.h"
-    [[ -f "$f" ]] || { warn "未找到 $f，跳过协议缓冲补丁"; return 0; }
-    if grep -qE "#define BT_DEFAULT_BUFFER_SIZE[[:space:]]*\(4096[[:space:]]*\+[[:space:]]*16\)" "$f"; then
-        sed -i -E 's/(#define BT_DEFAULT_BUFFER_SIZE[[:space:]]*)\(4096[[:space:]]*\+[[:space:]]*16\)/\1(1024 + 16)/' "$f"
-        info "补丁: bt_target.h BT_DEFAULT_BUFFER_SIZE (4096+16) -> (1024+16)（省连接态协议缓冲 ~12KB）"
-    fi
-    if grep -qE "#define SDP_MAX_LIST_BYTE_COUNT[[:space:]]*4096" "$f"; then
-        sed -i -E 's/(#define SDP_MAX_LIST_BYTE_COUNT[[:space:]]*)4096/\11024/' "$f"
-        info "补丁: bt_target.h SDP_MAX_LIST_BYTE_COUNT 4096 -> 1024（省 SDP 响应缓冲 3KB）"
+    if [[ $n -gt 0 ]]; then
+        info "IDF overlay 已覆盖 $n 个文件（官方原件备份为 *.boardorig）"
     fi
 }
-patch_bt_buffer_sizes
+apply_idf_overlay
 
 # 配置 target：只在首次或配置不完整时执行。
 # IDF 6.1 新构建系统不生成 build/CMakeCache.txt，已配置的构建目录里有 build.ninja。

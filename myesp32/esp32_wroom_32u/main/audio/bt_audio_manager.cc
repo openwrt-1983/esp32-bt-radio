@@ -5,12 +5,13 @@
 //   1 蓝牙发射（A2DP Source）：网络电台解码输出到 AudioCodec::OutputData 的 PCM
 //     （48 kHz 单声道）经旁路钩子取一份，重采样成 44.1 kHz 立体声交给 A2DP SBC 发出去；
 //     连上耳机/音箱后本地喇叭静音，断开/未播放时本地喇叭照常出声。
-//   2 蓝牙音箱（A2DP Sink）：纯蓝牙模式。手机/电脑连本机，A2DP 解出的 PCM
-//     （44.1/48/32/16 kHz 立体声）重采样到 48 kHz 立体声，经板载 MAX98357A 播放；
-//     不连 Wi-Fi、不播网络电台，长按 BOOT 键（GPIO0）3 秒写回 mode 0 并重启退出。
 //
-// 切换角色（配网 /bt/mode）保存后重启生效：mode 0 已把蓝牙预留内存归还内部堆，运行期无法再初始化；
-// mode 2 是纯蓝牙独立模式，同样需要重启进入。
+// 原来的 mode 2（蓝牙音箱 / A2DP Sink）已裁掉：无 PSRAM 的 ESP32 同时跑蓝牙+WiFi+电台
+// 时内部堆不够用，Sink 一套接收路径白白占静态 RAM 与运行期堆，收益却只有「当蓝牙音箱」
+// 这一个独立功能。协议栈侧的 sink 宏在 overlay/esp-idf 里关掉，这里的代码用
+// BT_A2DP_SINK_ENABLED 同步裁掉；NVS 里残留的 mode 2 一律归一为 0（关闭）。
+//
+// 切换角色（配网 /bt/mode）保存后重启生效：mode 0 已把蓝牙预留内存归还内部堆，运行期无法再初始化。
 //
 // 对配网组件（components/wifi_config）通过文件末尾的 C 接口通信，对方用 weak 声明调用。
 
@@ -25,13 +26,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <vector>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 
-#include "driver/gpio.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -75,8 +74,11 @@ const char* btc_config_section_name(const btc_config_section_iter_t* section);
 extern AudioCodec* g_audio_codec;
 extern OledDisplay* g_oled;
 
-// BOOT 键（classic ESP32 DevKit：GPIO0，低电平有效，内部上拉）
-#define BOOT_BUTTON_GPIO GPIO_NUM_0
+// A2DP Sink（原 mode 2「蓝牙音箱」）开关：协议栈侧已在 overlay/esp-idf 的 bt_target.h
+// 把 BTA_AV_SINK_INCLUDED / BTC_AV_SINK_INCLUDED 置 FALSE，esp_a2d_sink_* 接口和 sink
+// 控制块整个不进编译，这里必须同步裁掉上层调用，否则链接报 undefined reference。
+// 要恢复音箱模式：两个宏都改回 1 / TRUE 后重新编译。
+#define BT_A2DP_SINK_ENABLED 0
 
 #define TAG "BtAudio"
 
@@ -90,7 +92,9 @@ int BtModeLoad() {
         if (nvs_get_i32(h, "mode", &v) != ESP_OK) v = 0;
         nvs_close(h);
     }
-    if (v < 0 || v > 2) v = 0;
+    // 只认 0（关闭）/1（蓝牙发射）：老固件存下的 mode 2（蓝牙音箱）已随 Sink 一起裁掉，
+    // 这里归一为 0，避免升级后设备卡在一个跑不起来的模式里。
+    if (v < 0 || v > 1) v = 0;
     return static_cast<int>(v);
 }
 
@@ -143,13 +147,11 @@ static inline int16_t GainClip(float x) {
 }
 
 // ---------------------------------------------------------------- 常量
-constexpr int kSinkRingSize = 4096;    // 8192 B，48 kHz 立体声约 43 ms（int16 计数）
 // 蓝牙发射环形缓冲：85 ms 已足够吸收网络/A2DP 的抖动，再大只会挤占本来就紧张的
 // 内部堆连续块（实测 8192 样本=16KB 时，Helix AAC 解码器要的 20.7KB 连续块直接拿不到）。
 constexpr int kSrcRingSize = 4096;     // 8192 B，48 kHz 单声道约 85 ms（只按 mode1 分配）
 constexpr int kSrcRingSizeMid = 2048;  // 分配失败回退：约 43 ms
 constexpr int kSrcRingSizeMin = 1024;  // 再失败回退：约 21 ms
-constexpr int kSinkChunk = 240;        // 每次写 I2S 的帧数（240 帧 = 5 ms @48k，480 个 int16）
 constexpr int kMaxDevices = 24;
 constexpr int kMaxNameLen = 48;
 
@@ -206,14 +208,12 @@ struct DeviceEntry {
 // ---------------------------------------------------------------- 全局状态
 QueueHandle_t s_queue = nullptr;
 TaskHandle_t s_bt_task = nullptr;
-TaskHandle_t s_sink_task = nullptr;
 esp_timer_handle_t s_hb_timer = nullptr;
 std::atomic<bool> s_started{false};
 std::atomic<bool> s_restart_scheduled{false};
 std::atomic<int> s_want_mode{0};
-std::atomic<int> s_hook_mode{0};   // 0=直通, 1=蓝牙发射旁路取流, 2=蓝牙音箱播放中屏蔽本地输出
+std::atomic<int> s_hook_mode{0};   // 0=直通, 1=蓝牙发射旁路取流
 std::atomic<bool> s_source_mute_local{false};   // 蓝牙发射已连接且正在放音：本地喇叭静音
-thread_local bool t_sink_write = false;
 
 std::mutex s_info_mutex;
 SharedInfo s_info;
@@ -241,18 +241,11 @@ uint8_t s_pending_bda[6] = {};    // 等发现停止后再连的目标
 bool s_pending_connect = false;
 
 // ---------------------------------------------------------------- 音频缓冲
-int16_t* s_sink_ring = nullptr;
-int s_sink_head = 0, s_sink_tail = 0, s_sink_count = 0;
-std::mutex s_sink_mutex;
-
 int16_t* s_src_ring = nullptr;
 int s_src_ring_cap = 0;   // 实际分配到的容量（malloc 失败时逐级回退）
 int s_src_head = 0, s_src_tail = 0, s_src_count = 0;
 std::mutex s_src_mutex;
 std::condition_variable s_src_cv;   // 蓝牙发射静音本地时，用消费节奏给解码线程做背压
-
-std::atomic<int> s_sink_rate{44100};
-std::atomic<int> s_sink_ch{2};
 
 // ---------------------------------------------------------------- 前向声明
 void GapCallback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t* param);
@@ -568,37 +561,6 @@ int CollectReconnectCandidates(uint8_t out[][6], int cap) {
 }
 
 // ---------------------------------------------------------------- 环形缓冲
-void SinkRingPush(const int16_t* d, int n) {
-    if (!s_sink_ring || n <= 0) return;
-    std::lock_guard<std::mutex> lock(s_sink_mutex);
-    for (int i = 0; i < n; ++i) {
-        if (s_sink_count >= kSinkRingSize) {
-            s_sink_tail = (s_sink_tail + 1) % kSinkRingSize;
-            --s_sink_count;
-        }
-        s_sink_ring[s_sink_head] = d[i];
-        s_sink_head = (s_sink_head + 1) % kSinkRingSize;
-        ++s_sink_count;
-    }
-}
-
-int SinkRingPop(int16_t* out, int max_n) {
-    if (!s_sink_ring || max_n <= 0) return 0;
-    std::lock_guard<std::mutex> lock(s_sink_mutex);
-    int n = 0;
-    while (n < max_n && s_sink_count > 0) {
-        out[n++] = s_sink_ring[s_sink_tail];
-        s_sink_tail = (s_sink_tail + 1) % kSinkRingSize;
-        --s_sink_count;
-    }
-    return n;
-}
-
-void SinkRingClear() {
-    std::lock_guard<std::mutex> lock(s_sink_mutex);
-    s_sink_head = s_sink_tail = s_sink_count = 0;
-}
-
 void SrcRingPush(const int16_t* d, int n) {
     if (!s_src_ring || s_src_ring_cap <= 0 || n <= 0) return;
     // 蓝牙发射且本地喇叭已静音时，I2S 不再提供 48 kHz 节拍，这里必须由 A2DP 的
@@ -643,81 +605,10 @@ void SrcRingClear() {
 bool AudioOutputHook(const int16_t* data, int samples) {
     int mode = s_hook_mode.load(std::memory_order_relaxed);
     if (mode == 0) return true;
-    if (mode == 2) {
-        // 蓝牙音箱播放中：只放行 BT 音箱任务自己的写入，屏蔽电台/本地输出
-        return t_sink_write;
-    }
     // mode == 1：蓝牙发射，旁路拷一份 PCM 到环形缓冲（AudioCodec 输出是单声道）
     if (data && samples > 0) SrcRingPush(data, samples);
     // 连上蓝牙耳机并开始放音后静音本地喇叭；未连接/未放音时本地照常出声
     return !s_source_mute_local.load(std::memory_order_relaxed);
-}
-
-// ---------------------------------------------------------------- 蓝牙音箱（Sink）解码回调
-// 手机发来的 SBC PCM（44.1/48/32/16 kHz，单/立体声）重采样到板载 I2S 的 48 kHz 立体声。
-struct SinkResampler {
-    float step = 44100.0f / 48000.0f;   // 每个输出帧前进的输入帧数 = src_rate / 48000
-    float t = 0.0f;
-    float prevL = 0.0f, prevR = 0.0f;
-    bool has_prev = false;
-    int channels = 2;
-
-    void Reset(int rate, int ch) {
-        step = static_cast<float>(rate) / 48000.0f;
-        if (step <= 0.0f) step = 1.0f;
-        t = 0.0f;
-        prevL = prevR = 0.0f;
-        has_prev = false;
-        channels = (ch == 1) ? 1 : 2;
-    }
-};
-
-SinkResampler s_sink_rs;
-int s_sink_rs_rate = -1;
-int s_sink_rs_ch = -1;
-
-void SinkDataCallback(const uint8_t* buf, uint32_t len) {
-    if (!buf || len < 2) return;
-    if (s_hook_mode.load(std::memory_order_relaxed) != 2) return;
-
-    int rate = s_sink_rate.load(std::memory_order_relaxed);
-    int ch = s_sink_ch.load(std::memory_order_relaxed);
-    if (rate != s_sink_rs_rate || ch != s_sink_rs_ch) {
-        s_sink_rs.Reset(rate, ch);
-        s_sink_rs_rate = rate;
-        s_sink_rs_ch = ch;
-        ESP_LOGI(TAG, "Sink resampler reset: %d Hz %d ch -> 48000 Hz stereo", rate, ch);
-    }
-
-    const int16_t* pcm = reinterpret_cast<const int16_t*>(buf);
-    const int c = s_sink_rs.channels;
-    const int frames = static_cast<int>(len / (2 * c));
-    int16_t tmp[kSinkChunk * 2];
-    int n = 0;
-
-    for (int i = 0; i < frames; ++i) {
-        const float l = static_cast<float>(pcm[i * c]);
-        const float r = (c == 2) ? static_cast<float>(pcm[i * c + 1]) : l;
-        if (!s_sink_rs.has_prev) {
-            s_sink_rs.prevL = l;
-            s_sink_rs.prevR = r;
-            s_sink_rs.has_prev = true;
-            continue;
-        }
-        while (s_sink_rs.t < 1.0f) {
-            tmp[n++] = Clamp16(s_sink_rs.prevL + (l - s_sink_rs.prevL) * s_sink_rs.t);
-            tmp[n++] = Clamp16(s_sink_rs.prevR + (r - s_sink_rs.prevR) * s_sink_rs.t);
-            if (n >= static_cast<int>(sizeof(tmp) / sizeof(tmp[0]))) {
-                SinkRingPush(tmp, n);
-                n = 0;
-            }
-            s_sink_rs.t += s_sink_rs.step;
-        }
-        s_sink_rs.t -= 1.0f;
-        s_sink_rs.prevL = l;
-        s_sink_rs.prevR = r;
-    }
-    if (n > 0) SinkRingPush(tmp, n);
 }
 
 // ---------------------------------------------------------------- 蓝牙发射（Source）取流
@@ -809,54 +700,19 @@ int32_t SourceDataCallback(uint8_t* buf, int32_t len) {
     return frames * 4;
 }
 
-// ---------------------------------------------------------------- 音箱输出任务
-void SinkOutputTask(void*) {
-    std::vector<int16_t> chunk(kSinkChunk * 2);   // 立体声交错
-    while (true) {
-        if (s_hook_mode.load(std::memory_order_relaxed) != 2) {
-            vTaskDelay(pdMS_TO_TICKS(20));
-            continue;
-        }
-        int got = SinkRingPop(chunk.data(), kSinkChunk * 2);
-        if (got == 0) {
-            vTaskDelay(pdMS_TO_TICKS(5));
-            got = SinkRingPop(chunk.data(), kSinkChunk * 2);
-            if (got == 0) continue;
-        }
-        for (int i = got; i < kSinkChunk * 2; ++i) chunk[i] = 0;
-        auto* codec = g_audio_codec;
-        if (codec) {
-            if (!codec->output_enabled()) {
-                codec->EnableOutput(true);
-            }
-            // I2S 槽已改为单声道（BOTH 掩码），立体声数据先原地左右平均下混
-            int frames = got / 2;
-            for (int i = 0; i < frames; ++i) {
-                chunk[i] = (int16_t)(((int32_t)chunk[i * 2] + chunk[i * 2 + 1]) / 2);
-            }
-            chunk.resize(frames);
-            t_sink_write = true;   // 钩子放行本次本地输出
-            codec->OutputData(chunk);
-            t_sink_write = false;
-        }
-    }
-}
-
 // ---------------------------------------------------------------- 状态与角色切换
 void UpdateHookMode() {
     int mode = 0;
     if (s_role_state == RS_READY) {
         if (s_cur_role == ROLE_SOURCE) {
             mode = 1;
-        } else if (s_cur_role == ROLE_SINK && s_audio_started) {
-            mode = 2;
         }
     }
     s_source_mute_local.store(mode == 1 && s_connected && s_audio_started);
     int old = s_hook_mode.exchange(mode);
     s_src_cv.notify_all();   // 静音状态/模式变化后，唤醒可能正等背压的解码线程
     if (old != mode) {
-        ESP_LOGI(TAG, "Audio route -> %d (0 off, 1 source tap, 2 sink play)", mode);
+        ESP_LOGI(TAG, "Audio route -> %d (0 off, 1 source tap)", mode);
     }
 }
 
@@ -987,8 +843,6 @@ void StopProfile() {
     if (s_role_state == RS_READY) {
         if (s_cur_role == ROLE_SOURCE) {
             esp_a2d_source_deinit();
-        } else if (s_cur_role == ROLE_SINK) {
-            esp_a2d_sink_deinit();
         }
         s_role_state = RS_DEINITING;
     }
@@ -1003,11 +857,6 @@ void StartProfile(int role) {
         if (err == ESP_OK) {
             err = esp_a2d_source_register_data_callback(SourceDataCallback);
         }
-    } else if (role == ROLE_SINK) {
-        err = esp_a2d_sink_init();
-        if (err == ESP_OK) {
-            err = esp_a2d_sink_register_data_callback(SinkDataCallback);
-        }
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "a2dp profile init failed: %s", esp_err_to_name(err));
@@ -1021,8 +870,6 @@ void DisconnectPeer() {
     if (!s_connected) return;
     if (s_cur_role == ROLE_SOURCE) {
         esp_a2d_source_disconnect(s_peer_bda);
-    } else if (s_cur_role == ROLE_SINK) {
-        esp_a2d_sink_disconnect(s_peer_bda);
     }
 }
 
@@ -1050,12 +897,8 @@ void WorkerApplyMode() {
         if (s_cur_role != want) {
             DisconnectPeer();
             StopProfile();
-        } else {
-            if (s_cur_role == ROLE_SINK) {
-                esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
-            } else {
-                esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
-            }
+        } else if (s_cur_role == ROLE_SOURCE) {
+            esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
         }
     } else if (s_role_state == RS_NONE) {
         s_cur_role = want;
@@ -1068,9 +911,7 @@ void WorkerApplyMode() {
 void HandleProfState(uint8_t arg) {
     if (arg == 1) {
         s_role_state = RS_READY;
-        if (s_cur_role == ROLE_SINK) {
-            esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
-        } else if (s_cur_role == ROLE_SOURCE) {
+        if (s_cur_role == ROLE_SOURCE) {
             esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
         }
         ESP_LOGI(TAG, "A2DP profile ready (role=%d), free_heap=%u", s_cur_role,
@@ -1122,11 +963,7 @@ void HandleConnState(uint8_t state, const uint8_t* bda) {
             memcpy(s_autofail_bda, bda, 6);
             s_autofail_us = esp_timer_get_time();
         }
-        if (s_cur_role == ROLE_SINK) SinkRingClear();
         SetPeerInfo(false, nullptr);
-        if (s_role_state == RS_READY && s_cur_role == ROLE_SINK) {
-            esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
-        }
         // 自动回连被用户手动连接抢占而断开：补发排队的用户连接请求
         if (s_pending_connect) {
             s_pending_connect = false;
@@ -1142,9 +979,7 @@ void HandleAudioState(uint8_t state) {
     const bool started = (state == ESP_A2D_AUDIO_STATE_STARTED);
     s_audio_started = started;
     if (started) {
-        if (s_cur_role == ROLE_SINK) {
-            SinkRingClear();
-        } else if (s_cur_role == ROLE_SOURCE) {
+        if (s_cur_role == ROLE_SOURCE) {
             SrcResetStream();
         }
     } else if (s_cur_role == ROLE_SOURCE) {
@@ -1388,8 +1223,6 @@ void A2dCallback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t* param) {
                 else if (sbc.samp_freq & ESP_A2D_SBC_CIE_SF_32K) rate = 32000;
                 else if (sbc.samp_freq & ESP_A2D_SBC_CIE_SF_16K) rate = 16000;
                 int ch = (sbc.ch_mode & ESP_A2D_SBC_CIE_CH_MODE_MONO) ? 1 : 2;
-                s_sink_rate.store(rate);
-                s_sink_ch.store(ch);
                 ESP_LOGI(TAG, "A2DP audio cfg: SBC %d Hz %d ch", rate, ch);
             }
             break;
@@ -1724,7 +1557,7 @@ extern "C" int bt_audio_import_config(const char* json) {
     if (!root) return -1;
     int rc = -1;
     cJSON* mode = cJSON_GetObjectItemCaseSensitive(root, "mode");
-    if (cJSON_IsNumber(mode) && mode->valueint >= 0 && mode->valueint <= 2) {
+    if (cJSON_IsNumber(mode) && mode->valueint >= 0 && mode->valueint <= 1) {
         BtModeSave(mode->valueint);
         std::lock_guard<std::mutex> lock(s_info_mutex);
         s_info.mode = mode->valueint;
@@ -1807,7 +1640,7 @@ extern "C" int bt_audio_import_config(const char* json) {
 }
 
 extern "C" int bt_audio_set_mode(int mode) {
-    if (mode < 0 || mode > 2) return -1;
+    if (mode < 0 || mode > 1) return -1;   // 只有 0 关闭 / 1 蓝牙发射（Sink 已裁掉）
     if (!s_started.load()) return -1;
     int cur = 0;
     {
@@ -1910,10 +1743,9 @@ void BtAudioStart() {
         return;
     }
 
-    // 按角色只分配实际用到的音频环形缓冲：发射(mode1)只要 src 环，音箱(mode2)只要 sink 环。
-    // 以前两个 8KB 环无条件同时 malloc，白占 8~12KB 内部堆，给电台播放（无 PSRAM）添堵。
-    if (saved == 1) {
-        // 优先 85 ms，内部堆紧张时逐级回退到 43 ms / 21 ms，保证蓝牙发射至少能起来。
+    // 发射用的音频环形缓冲（只有 mode 1 会走到这里）。
+    // 优先 85 ms，内部堆紧张时逐级回退到 43 ms / 21 ms，保证蓝牙发射至少能起来。
+    {
         int cap = kSrcRingSize;
         s_src_ring = static_cast<int16_t*>(malloc(cap * sizeof(int16_t)));
         if (!s_src_ring) {
@@ -1931,13 +1763,6 @@ void BtAudioStart() {
         }
         s_src_ring_cap = cap;
         ESP_LOGI(TAG, "Src audio ring: %d samples (%d ms @48k)", cap, cap * 1000 / 48000);
-    } else if (saved == 2) {
-        s_sink_ring = static_cast<int16_t*>(malloc(kSinkRingSize * sizeof(int16_t)));
-        if (!s_sink_ring) {
-            ESP_LOGE(TAG, "Sink audio ring alloc failed (%d B)", (int)(kSinkRingSize * sizeof(int16_t)));
-            s_started.store(false);
-            return;
-        }
     }
 
     AudioCodec::SetOutputHook(AudioOutputHook);
@@ -1947,11 +1772,8 @@ void BtAudioStart() {
         ESP_LOGE(TAG, "Event queue create failed");
         return;
     }
-    // bt_mgr 栈 4096→3584（只跑事件循环/协议栈回调）；bt_sink 仅音箱模式需要，栈 3072
+    // bt_mgr 栈 4096→3584（只跑事件循环/协议栈回调）
     xTaskCreate(BtWorkerTask, "bt_mgr", 3584, nullptr, 4, &s_bt_task);
-    if (saved == 2) {
-        xTaskCreate(SinkOutputTask, "bt_sink", 3072, nullptr, 5, &s_sink_task);
-    }
 
     s_want_mode.store(saved);
     PostEvent(EV_SET_MODE, static_cast<uint8_t>(saved));
@@ -1959,68 +1781,6 @@ void BtAudioStart() {
              (unsigned)esp_get_free_heap_size());
 }
 
-// ---------------------------------------------------------------- 纯蓝牙模式（mode 2 蓝牙音箱）
 int BtAudioSavedMode() {
     return BtModeLoad();
-}
-
-void BtAudioRunStandalone() {
-    const int role = BtAudioSavedMode();
-    ESP_LOGW(TAG,
-             "Standalone BT speaker mode %d: WiFi/radio disabled. Hold BOOT 3s to return to WiFi radio mode.",
-             role);
-
-    if (g_audio_codec) {
-        g_audio_codec->Start();
-        g_audio_codec->EnableOutput(true);
-    }
-
-    // BOOT 键（GPIO0）：长按 3 秒写回 mode 0 并重启，回到网络电台模式
-    gpio_config_t io = {};
-    io.pin_bit_mask = 1ULL << BOOT_BUTTON_GPIO;
-    io.mode = GPIO_MODE_INPUT;
-    io.pull_up_en = GPIO_PULLUP_ENABLE;
-    io.pull_down_en = GPIO_PULLDOWN_DISABLE;
-    io.intr_type = GPIO_INTR_DISABLE;
-    gpio_config(&io);
-
-    int64_t press_us = 0;
-    while (true) {
-        if (gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
-            if (press_us == 0) {
-                press_us = esp_timer_get_time();
-            } else if (esp_timer_get_time() - press_us >= 3000000) {
-                ESP_LOGW(TAG, "BOOT held 3s: bt mode -> 0, reboot to WiFi radio mode");
-                BtModeSave(0);
-                vTaskDelay(pdMS_TO_TICKS(50));
-                esp_restart();
-            }
-        } else {
-            press_us = 0;
-        }
-
-        SharedInfo snap;
-        {
-            std::lock_guard<std::mutex> lock(s_info_mutex);
-            snap = s_info;
-        }
-
-        std::string line1;
-        bool playing = snap.audio_started;
-        if (!snap.stack_ok || !snap.profile_ready) {
-            line1 = "BT init...";
-            playing = false;
-        } else if (snap.connected) {
-            line1 = snap.peer_name[0] ? snap.peer_name : (snap.peer_mac[0] ? snap.peer_mac : "Connected");
-        } else {
-            line1 = snap.local_name[0] ? snap.local_name : "ESP32-BT-Radio";
-        }
-
-        if (g_oled) {
-            int vol = g_audio_codec ? g_audio_codec->output_volume() : 0;
-            g_oled->Render(line1.c_str(), "", playing, vol);
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(500));
-    }
 }

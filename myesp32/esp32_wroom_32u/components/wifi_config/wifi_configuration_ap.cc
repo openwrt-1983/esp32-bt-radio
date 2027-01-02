@@ -157,10 +157,10 @@ static esp_err_t SendBinaryChunked(httpd_req_t* req, const char* data, size_t le
 
 // ---------------- 运行日志环形缓冲（Web 调试页“运行日志”查看） ----------------
 // 静态 BSS（链接期定死，不占堆，但会直接缩小运行时堆池 largest）。
-// 【xg81】8KB→4KB：小智待机唤醒词常驻时内部堆仅 ~7KB、largest ~1.3KB，是浏览器
-// IP 打不开的根因。缩到 4KB 直接把 4KB 连续 DRAM 还回堆池；容量 ~45 行仍够排查，
+// 【xg81】8KB→4KB→2KB：小智待机唤醒词常驻时内部堆仅 ~7KB、largest ~1.3KB，是浏览器
+// IP 打不开的根因。缩到 2KB 直接把连续 DRAM 还回堆池；容量 ~20 行仍够排查，
 // /logs/text 分块直读直发（见下）。
-static constexpr size_t kLogRingSize = 4 * 1024;
+static constexpr size_t kLogRingSize = 2 * 1024;
 static char s_log_ring[kLogRingSize];
 static size_t s_log_head = 0;
 static size_t s_log_size = 0;
@@ -2902,7 +2902,7 @@ setInterval(pull, 1500);
     };
     ESP_ERROR_CHECK(httpd_register_uri_handler(server_, &bt_keys));
 
-    // POST /bt/mode  Body: {"mode": 0|1|2}（0 关闭 / 1 蓝牙发射 A2DP Source / 2 蓝牙音箱 A2DP Sink）
+    // POST /bt/mode  Body: {"mode": 0|1}（0 关闭 / 1 蓝牙发射 A2DP Source；Sink 已裁掉）
     const httpd_uri_t bt_mode = {
         .uri = "/bt/mode", .method = HTTP_POST,
         .handler = [](httpd_req_t* req) -> esp_err_t {
@@ -2918,7 +2918,7 @@ setInterval(pull, 1500);
             }
             int mode = cJSON_IsNumber(item) ? item->valueint : -1;
             cJSON_Delete(json);
-            int rc = (bt_audio_set_mode && mode >= 0 && mode <= 2) ? bt_audio_set_mode(mode) : -1;
+            int rc = (bt_audio_set_mode && mode >= 0 && mode <= 1) ? bt_audio_set_mode(mode) : -1;
             if (rc == 0) {
                 char out[64];
                 snprintf(out, sizeof(out), "{\"success\":true,\"mode\":%d}", mode);

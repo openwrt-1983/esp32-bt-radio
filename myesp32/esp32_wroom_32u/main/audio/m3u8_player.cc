@@ -49,15 +49,17 @@ void OpenAacDecoderOnce(esp_audio_dec_handle_t* out) {
     if (helix_aac_dec_open(out) != ESP_AUDIO_ERR_OK) *out = nullptr;
 }
 
-// 【xg122】PES 累积缓冲定长静态化（12KB BSS）：
+// 【xg122】PES 累积缓冲定长静态化（4KB BSS）：
 // 蓝牙 A2DP 发射常驻吃掉 ~47KB 内部堆，无 PSRAM 的 TLSF 堆被切碎后，
 // std::vector<uint8_t> pes.insert 触发翻倍扩容(2*capacity 连续块)超过
 // largest_free_block -> std::bad_alloc -> __wrap___cxa_allocate_exception abort
 // （addr2line 实锤 m3u8_player.cc:609）。定长缓冲永不扩容、零动态堆、绝不 abort；
 // 溢出时丢弃最旧字节降级续播，宁可掉一点音频也不炸机。
+// 容量取 4KB：电台 AAC 一帧 ADTS（44.1/48 kHz，64~128 kbps）约 200~400B，
+// 4KB 能跨 10 帧以上，远够拼帧；比 12KB 省 8KB 常驻 DRAM（内部 RAM 只有 320KB）。
 // DecodeTsStream 仅在单一电台任务中调用，不重入。
 struct PesBuf {
-    static constexpr size_t kCap = 12288;  // 12KB：> compact 阈值 8KB，append 不再丢字节；比 16KB 省 4KB 常驻 DRAM
+    static constexpr size_t kCap = 4096;  // 4KB：> compact 阈值 2KB，append 不再丢字节
     uint8_t buf[kCap];
     size_t len = 0;
     size_t size() const { return len; }
@@ -555,10 +557,10 @@ void DecodeTsStream(const uint8_t* prefix, int prefix_len, ReadFn read,
             }
             pes_pos += frame_len;
         }
-        // compact：已消费前缀攒够 4KB，或未消费数据超 8KB 时一次清掉
+        // compact：已消费前缀攒够 1KB，或未消费数据超 3KB 时一次清掉
         //（摊销 memmove；erase_head 后 pes_pos 归零，保持消费进度与缓冲起点对齐）
         size_t pending = pes.size() - pes_pos;
-        if (pes_pos >= 4096 || (pes_pos > 0 && pending > 8192)) {
+        if (pes_pos >= 1024 || (pes_pos > 0 && pending > 3072)) {
             pes.erase_head(pes_pos);
             pes_pos = 0;
         }
