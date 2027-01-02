@@ -129,17 +129,32 @@ static bool StaHasIp()
 //      分支重连（重连会重新跑一遍 DHCP）；
 //   2) 有 IP 但 httpd 没起来（httpd_start 曾因低堆失败）→ 直接补一次 EnsurePortal()。
 // 配网 AP 模式下的 STA 只用于验证 SSID/密码，不做恢复，避免打断配置流程。
+// 分级递进（只用重连手段，不重启整机），每 10 秒一轮：
+//   1) 已关联 + 30 秒无 IP  → esp_wifi_disconnect()，由 wifi_station 的 STA_DISCONNECTED
+//      分支重连，重连会重跑一遍 DHCP；
+//   2) 未关联 60 秒          → esp_wifi_connect() 补一脚（wifi_station 可能已用完
+//      MAX_RECONNECT_COUNT 在等扫描定时器，此时它自己不会再主动连）；
+//   3) 未关联 180 秒         → esp_wifi_stop() + esp_wifi_start()：把驱动状态机整个重置，
+//      STA_START 事件会重新触发扫描/连接流程。这正对应「导入配置后软重启，网络卡死，
+//      按一下复位键立刻恢复」——复位键做的就是让 WiFi 驱动从零重来；
+//   4) 有 IP 但 httpd 没起来 → 直接补一次 EnsurePortal()。
 void WifiManager::StaHealthTask(void* arg) {
     auto* self = static_cast<WifiManager*>(arg);
-    int no_ip_rounds = 0;
+    int no_ip_rounds = 0;    // 已关联但无 IP 的连续轮数
+    int down_rounds = 0;     // 未关联的连续轮数
+    int settle_rounds = 0;   // 重启 WiFi 栈后的冷却轮数，避免反复重启
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10000));
         if (!self->station_active_ || self->config_mode_active_) {
-            no_ip_rounds = 0;
+            no_ip_rounds = down_rounds = settle_rounds = 0;
+            continue;
+        }
+        if (settle_rounds > 0) {
+            --settle_rounds;
             continue;
         }
         if (StaHasIp()) {
-            no_ip_rounds = 0;
+            no_ip_rounds = down_rounds = 0;
             if (self->config_ap_ && !self->config_ap_->IsPortalRunning() &&
                 !self->portal_rebind_pending_.load()) {
                 ESP_LOGW(TAG, "STA has IP but portal is not running, starting it");
@@ -152,17 +167,35 @@ void WifiManager::StaHealthTask(void* arg) {
             }
             continue;
         }
-        // 没有 IP：只有「确实已关联」才说明是 DHCP 出问题；未关联交给 wifi_station 自己重连
         wifi_ap_record_t ap_info = {};
-        if (esp_wifi_sta_get_ap_info(&ap_info) != ESP_OK) {
-            no_ip_rounds = 0;
+        if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+            // 已关联但没 IP：DHCP 卡住
+            down_rounds = 0;
+            if (++no_ip_rounds >= 3) {
+                ESP_LOGW(TAG, "Associated but no IP for ~30s (ssid=%s), forcing reconnect to redo DHCP",
+                         reinterpret_cast<const char*>(ap_info.ssid));
+                esp_wifi_disconnect();
+                no_ip_rounds = 0;
+            }
             continue;
         }
-        if (++no_ip_rounds >= 3) {
-            ESP_LOGW(TAG, "Associated but no IP for ~30s (ssid=%s), forcing reconnect to redo DHCP",
-                     reinterpret_cast<const char*>(ap_info.ssid));
-            esp_wifi_disconnect();
-            no_ip_rounds = 0;
+        // 未关联：既可能是还在连接/扫描，也可能是驱动状态机卡死（导入后重启最常见）
+        no_ip_rounds = 0;
+        ++down_rounds;
+        if (down_rounds == 6) {
+            ESP_LOGW(TAG, "STA not associated for ~60s, nudging esp_wifi_connect()");
+            esp_err_t err = esp_wifi_connect();
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "esp_wifi_connect() -> %s (driver busy, will retry by itself)",
+                         esp_err_to_name(err));
+            }
+        } else if (down_rounds >= 18) {
+            ESP_LOGW(TAG, "STA not associated for ~180s, restarting WiFi stack (stop/start)");
+            esp_wifi_stop();
+            vTaskDelay(pdMS_TO_TICKS(500));
+            esp_wifi_start();
+            down_rounds = 0;
+            settle_rounds = 3;   // 给驱动 30 秒重新扫描/连接，期间不再干预
         }
     }
 }
