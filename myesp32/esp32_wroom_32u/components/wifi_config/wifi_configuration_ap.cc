@@ -863,7 +863,11 @@ void WifiConfigurationAp::EnsurePortal()
     // 槽位 6→4：每个会话要占 564B 头缓冲 + 1KB scratch，电台在播 + 蓝牙发射时
     // 内部堆只剩 2~6KB，这两个槽就是压垮 m3u8 读缓冲（2KB 连续块）的最后一根稻草。
     // 4 槽够「一个页面 + 一个轮询」用，浏览器并行请求多时按 LRU 排队即可。
-    StartWebServer(4);
+    // 槽位 4→2：每个在用会话要占 TCP 接收窗口(5KB) + 请求头缓冲(1KB) + scratch(1KB)，
+    // 4 槽全占就是 20KB+。实测蓝牙发射 + 拉流时内部堆只剩 1.5~5KB，浏览器一开
+    // 页面就出现 HTTP_CLIENT / httpd_parse 分配失败。2 槽（页面 1 + 轮询 1）足够，
+    // 浏览器并行请求会在 backlog 里排队，只是页面略慢，不会再抢走播放的内存。
+    StartWebServer(2);
 }
 
 // 【xg8】停止配网 Web 服务（事件处理器保持注册，析构才注销）。
@@ -1047,6 +1051,12 @@ static void HttpWatchdogTask(void*) {
         WifiConfigurationAp* self = s_ap_instance;
         if (!self || !self->IsPortalRunning()) { fails = 0; continue; }
         if (HttpProbeOnce()) { fails = 0; continue; }
+        // 低堆时探测失败是必然的（会话要 1~2KB，堆只剩几百字节），此时重建 httpd
+        // 只会再吃掉 4KB 任务栈+会话结构，把播放彻底拖死 —— 这种情况不计失败。
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 16 * 1024) {
+            fails = 0;
+            continue;
+        }
         fails++;
         ESP_LOGW(TAG, "httpd self-probe failed %d/3 (free=%u largest=%u)",
                  fails,
@@ -1086,7 +1096,7 @@ void WifiConfigurationAp::StartWebServer(uint8_t max_open_sockets)
     // DNS 1 个；电台 esp_http_client 1~2 个；浏览器开页面会并行 6 路 + 轮询，
     // 9 槽满时仍按 LRU 回收最久未用连接。
     config.max_open_sockets = max_open_sockets;
-    config.backlog_conn = (max_open_sockets > 4) ? 8 : 5;
+    config.backlog_conn = (max_open_sockets > 4) ? 8 : (max_open_sockets >= 4 ? 5 : 3);
     config.lru_purge_enable = true;
     // 对齐能正常打开网页的 ehradio-cn 参考工程：httpd 优先级 +3。
     // 页面打不开的真因是 TCP 窗口被裁到 4096（见 sdkconfig.defaults），不是优先级；

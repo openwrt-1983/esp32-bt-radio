@@ -931,7 +931,9 @@ void M3u8Player::Run(const std::string& url,
         sconfig.url = segment.c_str();
         sconfig.crt_bundle_attach = esp_crt_bundle_attach;  // 【xg74】HTTPS 根证书包
         sconfig.timeout_ms = 3000;  // 【xg46】同 FetchPlaylist，1000→3000ms 抗弱网抖动
-        sconfig.buffer_size = 2048;  // 蓝牙发射常驻+网页并发时 heap 见底（实测 largest 576），4KB 缓冲直接导致 HTTP_CLIENT Allocation failed；退回 2KB 与 FetchPlaylist 对齐省堆
+        // 1KB：播放期内部堆常常只剩 1~2KB，2KB 缓冲会直接 "HTTP_CLIENT: Allocation failed"
+        // 而断流；TS 是顺序读，1KB 只是多几次 read，不影响播放
+        sconfig.buffer_size = 1024;
         sconfig.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
         esp_http_client_handle_t sclient = esp_http_client_init(&sconfig);
         if (sclient) {
