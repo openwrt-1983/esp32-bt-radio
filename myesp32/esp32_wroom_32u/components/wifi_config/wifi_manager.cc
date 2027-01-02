@@ -143,6 +143,9 @@ void WifiManager::StaHealthTask(void* arg) {
     int no_ip_rounds = 0;    // 已关联但无 IP 的连续轮数
     int down_rounds = 0;     // 未关联的连续轮数
     int settle_rounds = 0;   // 重启 WiFi 栈后的冷却轮数，避免反复重启
+    int stack_restarts = 0;  // 重启 WiFi 栈次数：重启会让 wifi_station 从列表第一个 SSID
+                             // 重新开始试，若前几个 SSID 都是错的会一直转圈。所以只允许
+                             // 前 2 次激进（180s），之后拉长到 600s，避免把后面的 SSID 饿死。
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10000));
         if (!self->station_active_ || self->config_mode_active_) {
@@ -189,13 +192,15 @@ void WifiManager::StaHealthTask(void* arg) {
                 ESP_LOGW(TAG, "esp_wifi_connect() -> %s (driver busy, will retry by itself)",
                          esp_err_to_name(err));
             }
-        } else if (down_rounds >= 18) {
-            ESP_LOGW(TAG, "STA not associated for ~180s, restarting WiFi stack (stop/start)");
+        } else if (down_rounds >= (stack_restarts < 2 ? 18 : 60)) {
+            ESP_LOGW(TAG, "STA not associated for ~%ds, restarting WiFi stack (stop/start, #%d)",
+                     (stack_restarts < 2 ? 180 : 600), stack_restarts + 1);
             esp_wifi_stop();
             vTaskDelay(pdMS_TO_TICKS(500));
             esp_wifi_start();
             down_rounds = 0;
             settle_rounds = 3;   // 给驱动 30 秒重新扫描/连接，期间不再干预
+            if (stack_restarts < 3) ++stack_restarts;
         }
     }
 }
